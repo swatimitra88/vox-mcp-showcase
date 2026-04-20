@@ -405,7 +405,9 @@ def speak_batch(
             results.append(f"  [{i}] FAILED ({voice_label}): {e}")
             continue
 
-        filename = item.get("filename") or f"batch_{i:02d}_{voice_label.lower()}.mp3"
+        text_slug = text.strip()[:30].replace(" ", "_").lower()
+        text_slug = "".join(c for c in text_slug if c.isalnum() or c == "_")
+        filename = item.get("filename") or f"batch_{i:02d}_{voice_label.lower()}_{text_slug}.mp3"
         if not filename.endswith(".mp3"):
             filename += ".mp3"
         out_path = out_dir / filename
@@ -418,6 +420,90 @@ def speak_batch(
         results.append(f"  [{i}] {out_path.name}  —  {voice_label}{mood_tag}  {len(audio_bytes)//1024} KB")
 
     return f"Batch complete — {len(items)} item(s):\n" + "\n".join(results) + f"\n\nAll files saved to: {out_dir}"
+
+
+# ── 2b. speak_texts ─────────────────────────────────────────────────────────
+
+@mcp.tool()
+def speak_texts(
+    texts: list[str],
+    voice: str = None,
+    preset: str = "balanced",
+    mood: str = None,
+    model: str = "multilingual",
+    play_each: bool = False,
+) -> str:
+    """
+    The simplest batch tool — give a plain list of texts, get one MP3 per text.
+
+    Perfect when you want to generate 4–5 sample lines, intro variants, or
+    short clips without constructing a list of dicts.
+
+    Args:
+        texts:      Plain list of strings to speak. Each becomes its own MP3.
+                    Example: ["Hello!", "Welcome back.", "Thanks for watching."]
+        voice:      Voice name or ID for all items (e.g. 'Rachel', 'Adam').
+                    Defaults to config default_voice.
+        preset:     Tone preset — balanced | calm | expressive | clear | narrative
+        mood:       Emotional overlay — happy | sad | excited | whisper | etc.
+                    Applied to every item.
+        model:      multilingual | turbo | flash | monolingual
+        play_each:  Auto-play each file right after it's generated.
+
+    Returns:
+        A numbered list of output file paths, one per text.
+
+    Examples:
+        speak_texts(["Hello!", "How are you?", "Goodbye!"])
+        speak_texts(["Intro text", "Outro text"], voice="Adam", mood="friendly")
+        speak_texts(["Line 1", "Line 2", "Line 3", "Line 4"], voice="Rachel", mood="professional")
+    """
+    cfg = load_config()
+    voice_label, voice_id = resolve_voice(voice or cfg.get("default_voice", "Rachel"))
+    model_id = MODELS.get(model, MODELS["multilingual"])
+    settings = _resolve_settings(
+        preset or cfg.get("default_preset", "balanced"),
+        mood or cfg.get("default_mood"),
+        {},
+    )
+    out_dir = get_output_dir()
+    results = []
+
+    for i, text in enumerate(texts, 1):
+        if not text.strip():
+            results.append(f"  [{i}] SKIPPED — empty text")
+            continue
+
+        try:
+            audio_bytes = _do_synthesize(text, voice_id, settings, model_id)
+        except Exception as e:
+            results.append(f"  [{i}] FAILED: {e}")
+            continue
+
+        slug = text.strip()[:35].replace(" ", "_").lower()
+        slug = "".join(c for c in slug if c.isalnum() or c == "_")
+        filename = f"text_{i:02d}_{slug}.mp3"
+        out_path = out_dir / filename
+        out_path.write_bytes(audio_bytes)
+
+        if play_each:
+            play_audio(str(out_path))
+
+        size_kb = len(audio_bytes) // 1024
+        results.append(f"  [{i}] {out_path}  ({size_kb} KB)")
+
+    success = sum(1 for r in results if "FAILED" not in r and "SKIPPED" not in r)
+    header = f"Generated {success}/{len(texts)} MP3s:\n"
+    footer = f"\n\nAll files saved to: {out_dir}"
+    if success > 0:
+        footer += "\n\nOpen folder:"
+        if sys.platform == "darwin":
+            footer += f"\n  open \"{out_dir}\""
+        elif sys.platform == "win32":
+            footer += f"\n  explorer \"{out_dir}\""
+        else:
+            footer += f"\n  xdg-open \"{out_dir}\""
+    return header + "\n".join(results) + footer
 
 
 # ── 3. speak_script ─────────────────────────────────────────────────────────
@@ -932,6 +1018,29 @@ def remove_favorite_voice(name: str) -> str:
     return f"Removed '{name}' from saved voices."
 
 
+# ── 13b. open_output_folder ──────────────────────────────────────────────────
+
+@mcp.tool()
+def open_output_folder() -> str:
+    """
+    Open the audio output folder in Finder (Mac), Explorer (Windows),
+    or the default file manager (Linux).
+
+    Use this right after speak_texts() or speak_batch() to find your MP3s.
+    """
+    out_dir = get_output_dir()
+    try:
+        if sys.platform == "darwin":
+            subprocess.Popen(["open", str(out_dir)])
+        elif sys.platform == "win32":
+            subprocess.Popen(["explorer", str(out_dir)])
+        else:
+            subprocess.Popen(["xdg-open", str(out_dir)])
+        return f"Opened: {out_dir}"
+    except Exception as e:
+        return f"Could not open folder automatically: {e}\nPath: {out_dir}"
+
+
 # ── 14. setup & status ───────────────────────────────────────────────────────
 
 @mcp.tool()
@@ -986,7 +1095,8 @@ def setup() -> str:
         "\n\n─────────────────────────────────────────────────────────\n"
         "  Available tools:\n"
         "    speak              → convert text to speech\n"
-        "    speak_batch        → multiple texts → multiple MP3s\n"
+        "    speak_texts        → plain list of texts → one MP3 each\n"
+        "    speak_batch        → multiple texts with per-item settings\n"
         "    speak_script       → multi-character dialogue\n"
         "    generate_sound_effect → ambient sounds\n"
         "    speech_to_speech   → transform voice in audio file\n"

@@ -15,12 +15,13 @@ Just talk to Claude normally:
 | *"Say hello world in Rachel's voice"* | Generates and plays an MP3 |
 | *"Read this in a calm, whispery tone"* | Uses the whisper mood |
 | *"Generate 10 seconds of rain ambience"* | Creates ambient audio |
-| *"Speak these 3 lines as separate files"* | Batch synthesis |
+| *"Speak each of these 4 lines as its own MP3"* | One MP3 per text, named by content |
 | *"Read this dialogue — Alice uses Bella, Bob uses Clyde"* | Multi-character script |
 | *"Turn this recording into Adam's voice"* | Voice transformation |
 | *"Transcribe this audio file"* | Speech to text |
 | *"Clean up the background noise in this recording"* | Voice isolation |
 | *"Clone my voice from these samples"* | Custom voice cloning |
+| *"Open my audio folder"* | Opens output folder in Finder/Explorer |
 
 ---
 
@@ -132,8 +133,10 @@ Generate thunderstorm at night
 | Command | What it does |
 |---|---|
 | `speak` | Text → MP3 with voice, mood, preset |
-| `speak_batch` | Multiple texts → multiple MP3s |
+| `speak_texts` | Plain list of texts → one MP3 each (simplest batch) |
+| `speak_batch` | Multiple texts with per-item voice/mood/filename control |
 | `speak_script` | Multi-character dialogue |
+| `open_output_folder` | Open the MP3 output folder in Finder / Explorer |
 | `generate_sound_effect` | Ambient / background audio |
 | `speech_to_speech` | Transform voice in an audio file |
 | `transcribe` | Audio file → text |
