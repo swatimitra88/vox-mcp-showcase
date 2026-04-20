@@ -41,7 +41,7 @@ cd vox-mcp
 python install.py
 ```
 
-This installs dependencies and automatically adds vox-mcp to your Claude Desktop config.
+This creates a local `.venv`, installs dependencies into it, automatically adds vox-mcp to your Claude Desktop config, and optionally lets you save your ElevenLabs API key during install.
 
 ### 3. Restart Claude Desktop
 
@@ -49,7 +49,10 @@ Quit and reopen Claude Desktop.
 
 ### 4. Add your ElevenLabs API key
 
-In Claude, type:
+You can do this in either place:
+
+- during `python install.py`, when the installer prompts for it
+- later in Claude, by typing:
 
 ```
 set my ElevenLabs API key to sk-xxxx
