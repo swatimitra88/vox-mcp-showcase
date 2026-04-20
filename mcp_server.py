@@ -43,6 +43,12 @@ CONFIG_PATH = Path(__file__).parent / "config.json"
 
 
 def load_config() -> dict:
+    """
+    Load user configuration from config.json.
+
+    Returns:
+        dict: Parsed config, or empty dict if the file does not exist.
+    """
     if not CONFIG_PATH.exists():
         return {}
     with open(CONFIG_PATH) as f:
@@ -50,11 +56,27 @@ def load_config() -> dict:
 
 
 def save_config(cfg: dict) -> None:
+    """
+    Persist the configuration dictionary to config.json.
+
+    Args:
+        cfg (dict): Full config object to write.
+    """
     with open(CONFIG_PATH, "w") as f:
         json.dump(cfg, f, indent=2)
 
 
 def get_api_key() -> str:
+    """
+    Retrieve the ElevenLabs API key from config.json or the
+    ELEVENLABS_API_KEY environment variable.
+
+    Returns:
+        str: Valid API key string.
+
+    Raises:
+        ValueError: If no key is found or the placeholder value is still set.
+    """
     cfg = load_config()
     key = cfg.get("api_key") or os.getenv("ELEVENLABS_API_KEY", "")
     if not key or key == "YOUR_ELEVENLABS_API_KEY":
@@ -67,7 +89,20 @@ def get_api_key() -> str:
 
 
 def resolve_voice(name_or_id: str) -> tuple[str, str]:
-    """Return (display_name, voice_id) from a name or raw ID."""
+    """
+    Resolve a friendly voice name or raw voice ID to a (label, voice_id) pair.
+
+    Matching order:
+        1. Exact case-insensitive name match against config voices.
+        2. Partial name match against config voices.
+        3. Fall back — treat input as a raw ElevenLabs voice ID.
+
+    Args:
+        name_or_id (str): A voice name (e.g. "Rachel") or a raw ElevenLabs voice ID.
+
+    Returns:
+        tuple[str, str]: (display_name, elevenlabs_voice_id)
+    """
     cfg = load_config()
     voices = cfg.get("voices", {})
     for name, vid in voices.items():
@@ -76,10 +111,16 @@ def resolve_voice(name_or_id: str) -> tuple[str, str]:
     for name, vid in voices.items():
         if name_or_id.lower() in name.lower():
             return name, vid
-    return name_or_id, name_or_id  # treat as raw voice ID
+    return name_or_id, name_or_id
 
 
 def get_output_dir() -> Path:
+    """
+    Resolve the audio output directory from config, creating it if needed.
+
+    Returns:
+        Path: Absolute path to the output directory.
+    """
     cfg = load_config()
     path = Path(cfg.get("output_dir", "~/Downloads/tts_output")).expanduser()
     path.mkdir(parents=True, exist_ok=True)
@@ -87,6 +128,13 @@ def get_output_dir() -> Path:
 
 
 def play_audio(path: str) -> None:
+    """
+    Play an audio file using the platform's default player (non-blocking).
+    Silently swallows any errors so synthesis is never interrupted.
+
+    Args:
+        path (str): Absolute path to the audio file to play.
+    """
     try:
         if sys.platform == "darwin":
             subprocess.Popen(["afplay", path])
@@ -104,6 +152,15 @@ def play_audio(path: str) -> None:
 
 
 def get_el_client():
+    """
+    Create and return an authenticated ElevenLabs API client.
+
+    Returns:
+        ElevenLabs: Authenticated client instance.
+
+    Raises:
+        ValueError: If the API key is not configured.
+    """
     from elevenlabs.client import ElevenLabs
     return ElevenLabs(api_key=get_api_key())
 
@@ -147,6 +204,17 @@ MODELS: dict[str, str] = {
 
 
 def _resolve_settings(preset: str, mood: str, overrides: dict) -> dict:
+    """
+    Merge voice parameter settings with priority: overrides > mood > preset.
+
+    Args:
+        preset    (str):  Base tone preset name (e.g. "balanced", "calm").
+        mood      (str):  Emotional overlay name (e.g. "happy", "villain"). May be None.
+        overrides (dict): Per-call parameter overrides (stability, style, speed, etc.).
+
+    Returns:
+        dict: Final merged voice settings ready for ElevenLabs VoiceSettings.
+    """
     base = dict(PRESETS.get(preset, PRESETS["balanced"]))
     if mood and mood in MOODS:
         mood_s = {k: v for k, v in MOODS[mood].items() if k != "description"}
@@ -159,6 +227,21 @@ def _resolve_settings(preset: str, mood: str, overrides: dict) -> dict:
 
 def _do_synthesize(text: str, voice_id: str, settings: dict,
                    model: str = "eleven_multilingual_v2") -> bytes:
+    """
+    Call the ElevenLabs TTS API and return raw audio bytes.
+
+    Args:
+        text     (str):  The text to synthesize.
+        voice_id (str):  ElevenLabs voice ID.
+        settings (dict): Voice settings (stability, similarity_boost, style, etc.).
+        model    (str):  ElevenLabs model ID.
+
+    Returns:
+        bytes: Raw MP3 audio data.
+
+    Raises:
+        ElevenLabsError: On API failure.
+    """
     from elevenlabs import VoiceSettings
     client = get_el_client()
     vs = VoiceSettings(
