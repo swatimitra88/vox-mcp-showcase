@@ -28,6 +28,7 @@ Then restart Claude Desktop and say things like:
 """
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -262,10 +263,120 @@ def _do_synthesize(text: str, voice_id: str, settings: dict,
 
 
 # ---------------------------------------------------------------------------
+# Text enhancement / preprocessing
+# ---------------------------------------------------------------------------
+
+# Symbols that ElevenLabs often mispronounces — expand them to words first.
+_SYMBOL_MAP: list[tuple] = [
+    # Currency — handle digit-adjacent cases: $5 → "5 dollars"
+    (re.compile(r'\$(\d[\d,.]*)'),   r'\1 dollars'),
+    (re.compile(r'€(\d[\d,.]*)'),    r'\1 euros'),
+    (re.compile(r'£(\d[\d,.]*)'),    r'\1 pounds'),
+    (re.compile(r'¥(\d[\d,.]*)'),    r'\1 yen'),
+    # Percentage — 80% → "80 percent"
+    (re.compile(r'(\d[\d,.]*)\s*%'), r'\1 percent'),
+    # Standalone symbols
+    (re.compile(r' & '),             ' and '),
+    (re.compile(r'&'),               ' and '),
+    (re.compile(r'@'),               ' at '),
+    (re.compile(r'#(\d+)'),          r'number \1'),
+    (re.compile(r'#'),               ' hash '),
+    (re.compile(r'\+'),              ' plus '),
+    (re.compile(r'='),               ' equals '),
+    (re.compile(r'°'),               ' degrees '),
+    (re.compile(r'×'),               ' times '),
+    (re.compile(r'÷'),               ' divided by '),
+    (re.compile(r'→'),               ' to '),
+    (re.compile(r'©'),               ' copyright '),
+    (re.compile(r'®'),               ' registered '),
+    (re.compile(r'™'),               ' trademark '),
+]
+
+
+def _enhance_text(text: str) -> tuple[str, list[str]]:
+    """
+    Pre-process raw text to improve TTS pronunciation and pacing.
+
+    Transformations applied in order:
+        1. Currency/percentage symbol expansion  ($5 → "5 dollars", 80% → "80 percent")
+        2. Other symbol expansion  (& → and, @ → at, # → number, etc.)
+        3. Ellipsis → natural spoken pause  (... → ,)
+        4. Em-dash → spoken pause  (— → ,)
+        5. Extra whitespace cleanup
+
+    Args:
+        text (str): Raw input text.
+
+    Returns:
+        tuple[str, list[str]]: (enhanced_text, list_of_human_readable_changes)
+    """
+    changes: list[str] = []
+    result = text
+
+    for pattern, replacement in _SYMBOL_MAP:
+        new = pattern.sub(replacement, result)
+        if new != result:
+            # Describe the change concisely
+            sample = pattern.pattern.replace(r'\d[\d,.]*', 'N').replace(r'\d+', 'N')
+            changes.append(f"symbol: {sample!r} → {replacement!r}")
+            result = new
+
+    # Ellipsis → pause
+    new = re.sub(r'\.{3,}', ', ', result)
+    if new != result:
+        changes.append("'...' → natural pause ','")
+        result = new
+
+    # Em-dash → pause
+    new = re.sub(r'\s*—\s*', ', ', result)
+    if new != result:
+        changes.append("em-dash '—' → pause ','")
+        result = new
+
+    # Collapse multiple spaces
+    new = re.sub(r'  +', ' ', result).strip()
+    if new != result:
+        changes.append("extra whitespace cleaned")
+        result = new
+
+    return result, changes
+
+# ---------------------------------------------------------------------------
 # MCP Server
 # ---------------------------------------------------------------------------
 
 mcp = FastMCP("Text-to-Speech")
+
+
+@mcp.tool()
+def preview_text_enhancement(text: str) -> str:
+    """
+    Preview how text enhancement would rewrite input before synthesis.
+
+    Args:
+        text: Raw text to inspect.
+
+    Returns:
+        A human-readable preview showing the original text, the enhanced text,
+        and a bullet list of the transformations that would be applied.
+
+    Examples:
+        preview_text_enhancement("Earn $500/day — guaranteed!")
+        preview_text_enhancement("Growth is up 80%...")
+    """
+    enhanced, changes = _enhance_text(text)
+    if not changes:
+        return f"No enhancement changes needed.\n\nOriginal / Enhanced:\n{text}"
+
+    lines = [
+        "Text enhancement preview:",
+        f"Original:  {text}",
+        f"Enhanced:  {enhanced}",
+        "",
+        "Changes:",
+    ]
+    lines.extend(f"  - {change}" for change in changes)
+    return "\n".join(lines)
 
 
 # ── 1. speak ────────────────────────────────────────────────────────────────
@@ -283,6 +394,7 @@ def speak(
     speed: float = None,
     filename: str = None,
     play: bool = None,
+    enhance_text: bool = True,
 ) -> str:
     """
     Convert text to speech and save as an MP3 file.
@@ -302,6 +414,9 @@ def speak(
         speed:            0.7–1.3  fine-tune: speaking rate
         filename:         Custom output filename (e.g. 'intro.mp3')
         play:             Auto-play after saving. Defaults to config.json setting.
+        enhance_text:     Pre-process text for better pronunciation and pacing
+                          (expands symbols, fixes ellipsis/em-dashes). Default True.
+                          Use preview_text_enhancement() to see changes before synthesis.
 
     Examples:
         speak("Hello world!")
@@ -309,6 +424,7 @@ def speak(
         speak("Breaking news...", voice="Nicole", mood="newscast")
         speak("Once upon a time...", voice="Dorothy", mood="storytelling", speed=0.9)
         speak("Breathe in slowly...", voice="Bella", mood="meditation")
+        speak("Earn $500/day — guaranteed!", enhance_text=True)
     """
     cfg = load_config()
     voice_label, voice_id = resolve_voice(voice or cfg.get("default_voice", "Rachel"))
@@ -317,6 +433,13 @@ def speak(
                                         style=style, speed=speed).items() if v is not None}
     settings = _resolve_settings(preset or cfg.get("default_preset", "balanced"),
                                   mood or cfg.get("default_mood"), overrides)
+
+    enhance_note = ""
+    if enhance_text:
+        text, changes = _enhance_text(text)
+        if changes:
+            enhance_note = f"Enhanced:  {', '.join(changes)}\n"
+
     try:
         audio_bytes = _do_synthesize(text, voice_id, settings, model_id)
     except Exception as e:
@@ -340,6 +463,7 @@ def speak(
         f"Voice:   {voice_label}\n"
         f"Preset:  {preset}  {mood_line}"
         f"Model:   {model}\n"
+        f"{enhance_note}"
         f"Size:    {len(audio_bytes) / 1024:.1f} KB | Chars: {len(text)}"
     )
 
@@ -354,6 +478,7 @@ def speak_batch(
     default_mood: str = None,
     default_model: str = "multilingual",
     play_each: bool = False,
+    enhance_text: bool = True,
 ) -> str:
     """
     Synthesize multiple texts in one call — produces one MP3 per item.
@@ -376,6 +501,7 @@ def speak_batch(
         default_mood:   Fallback mood for items that don't specify one.
         default_model:  Model to use for all items (multilingual | turbo | flash).
         play_each:      Auto-play each file as it's generated.
+        enhance_text:   Pre-process each text for better pronunciation/pacing. Default True.
 
     Returns:
         Summary listing every output file.
@@ -398,6 +524,12 @@ def speak_batch(
         overrides = {k: item[k] for k in ("stability", "similarity_boost", "style", "speed")
                      if k in item and item[k] is not None}
         settings = _resolve_settings(preset, mood, overrides)
+        enhanced_note = ""
+
+        if enhance_text:
+            text, changes = _enhance_text(text)
+            if changes:
+                enhanced_note = f"  ✎ {', '.join(changes)}"
 
         try:
             audio_bytes = _do_synthesize(text, voice_id, settings, model_id)
@@ -417,7 +549,9 @@ def speak_batch(
             play_audio(str(out_path))
 
         mood_tag = f" [{mood}]" if mood else ""
-        results.append(f"  [{i}] {out_path.name}  —  {voice_label}{mood_tag}  {len(audio_bytes)//1024} KB")
+        results.append(
+            f"  [{i}] {out_path.name}  —  {voice_label}{mood_tag}  {len(audio_bytes)//1024} KB{enhanced_note}"
+        )
 
     return f"Batch complete — {len(items)} item(s):\n" + "\n".join(results) + f"\n\nAll files saved to: {out_dir}"
 
@@ -432,6 +566,7 @@ def speak_texts(
     mood: str = None,
     model: str = "multilingual",
     play_each: bool = False,
+    enhance_text: bool = True,
 ) -> str:
     """
     The simplest batch tool — give a plain list of texts, get one MP3 per text.
@@ -440,15 +575,16 @@ def speak_texts(
     short clips without constructing a list of dicts.
 
     Args:
-        texts:      Plain list of strings to speak. Each becomes its own MP3.
-                    Example: ["Hello!", "Welcome back.", "Thanks for watching."]
-        voice:      Voice name or ID for all items (e.g. 'Rachel', 'Adam').
-                    Defaults to config default_voice.
-        preset:     Tone preset — balanced | calm | expressive | clear | narrative
-        mood:       Emotional overlay — happy | sad | excited | whisper | etc.
-                    Applied to every item.
-        model:      multilingual | turbo | flash | monolingual
-        play_each:  Auto-play each file right after it's generated.
+        texts:        Plain list of strings to speak. Each becomes its own MP3.
+                      Example: ["Hello!", "Welcome back.", "Thanks for watching."]
+        voice:        Voice name or ID for all items (e.g. 'Rachel', 'Adam').
+                      Defaults to config default_voice.
+        preset:       Tone preset — balanced | calm | expressive | clear | narrative
+        mood:         Emotional overlay — happy | sad | excited | whisper | etc.
+                      Applied to every item.
+        model:        multilingual | turbo | flash | monolingual
+        play_each:    Auto-play each file right after it's generated.
+        enhance_text: Pre-process each text for better pronunciation/pacing. Default True.
 
     Returns:
         A numbered list of output file paths, one per text.
@@ -457,6 +593,7 @@ def speak_texts(
         speak_texts(["Hello!", "How are you?", "Goodbye!"])
         speak_texts(["Intro text", "Outro text"], voice="Adam", mood="friendly")
         speak_texts(["Line 1", "Line 2", "Line 3", "Line 4"], voice="Rachel", mood="professional")
+        speak_texts(["Earn $500 — guaranteed!", "Up 80% this week..."], enhance_text=True)
     """
     cfg = load_config()
     voice_label, voice_id = resolve_voice(voice or cfg.get("default_voice", "Rachel"))
@@ -474,6 +611,12 @@ def speak_texts(
             results.append(f"  [{i}] SKIPPED — empty text")
             continue
 
+        enhanced_note = ""
+        if enhance_text:
+            text, changes = _enhance_text(text)
+            if changes:
+                enhanced_note = f"  ✎ {', '.join(changes)}"
+
         try:
             audio_bytes = _do_synthesize(text, voice_id, settings, model_id)
         except Exception as e:
@@ -490,7 +633,7 @@ def speak_texts(
             play_audio(str(out_path))
 
         size_kb = len(audio_bytes) // 1024
-        results.append(f"  [{i}] {out_path}  ({size_kb} KB)")
+        results.append(f"  [{i}] {out_path}  ({size_kb} KB){enhanced_note}")
 
     success = sum(1 for r in results if "FAILED" not in r and "SKIPPED" not in r)
     header = f"Generated {success}/{len(texts)} MP3s:\n"
@@ -963,11 +1106,50 @@ def list_models() -> str:
 
 @mcp.tool()
 def set_api_key(api_key: str) -> str:
-    """Save your ElevenLabs API key. Get it at elevenlabs.io → Profile → API Keys."""
+    """
+    Save and validate your ElevenLabs API key.
+
+    The key is written to config.json only if it passes a live validation call
+    against the ElevenLabs API. On success, the response includes how many
+    voices were found in the account. If validation fails, the previous key is
+    restored (or the new key is removed if there was no previous key).
+
+    Args:
+        api_key: Raw ElevenLabs API key string from elevenlabs.io.
+
+    Returns:
+        A success message with the account voice count, or a validation error
+        explaining why the key was rejected.
+    """
+    clean_key = api_key.strip()
+    if not clean_key or clean_key == "YOUR_ELEVENLABS_API_KEY":
+        return "That doesn't look like a real ElevenLabs API key. Paste your actual key from elevenlabs.io."
+
     cfg = load_config()
-    cfg["api_key"] = api_key
+    previous_key = cfg.get("api_key")
+    cfg["api_key"] = clean_key
     save_config(cfg)
-    return "API key saved. You're all set — try: speak('Hello world!')"
+
+    try:
+        client = get_el_client()
+        resp = client.voices.get_all()
+        voice_count = len(getattr(resp, "voices", []) or [])
+    except Exception as e:
+        if previous_key is None:
+            cfg.pop("api_key", None)
+        else:
+            cfg["api_key"] = previous_key
+        save_config(cfg)
+        return (
+            "API key validation failed, so I didn't keep it.\n"
+            f"Reason: {e}"
+        )
+
+    return (
+        "API key saved and verified.\n"
+        f"Found {voice_count} voice(s) in your ElevenLabs account.\n"
+        "You're all set — try: speak('Hello world!')"
+    )
 
 
 @mcp.tool()

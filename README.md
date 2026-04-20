@@ -16,6 +16,7 @@ Just talk to Claude normally:
 | *"Read this in a calm, whispery tone"* | Uses the whisper mood |
 | *"Generate 10 seconds of rain ambience"* | Creates ambient audio |
 | *"Speak each of these 4 lines as its own MP3"* | One MP3 per text, named by content |
+| *"Preview how this text will be cleaned up before speaking"* | Shows symbol / pause fixes before using quota |
 | *"Read this dialogue — Alice uses Bella, Bob uses Clyde"* | Multi-character script |
 | *"Turn this recording into Adam's voice"* | Voice transformation |
 | *"Transcribe this audio file"* | Speech to text |
@@ -53,6 +54,8 @@ In Claude, type:
 ```
 set my ElevenLabs API key to sk-xxxx
 ```
+
+vox-mcp now validates the key live and confirms it can reach your ElevenLabs account before keeping it.
 
 Get a free key at **[elevenlabs.io](https://elevenlabs.io)** → Profile → API Keys.
 
@@ -132,9 +135,10 @@ Generate thunderstorm at night
 
 | Command | What it does |
 |---|---|
-| `speak` | Text → MP3 with voice, mood, preset |
-| `speak_texts` | Plain list of texts → one MP3 each (simplest batch) |
-| `speak_batch` | Multiple texts with per-item voice/mood/filename control |
+| `speak` | Text → MP3 with voice, mood, preset, and optional text enhancement |
+| `speak_texts` | Plain list of texts → one MP3 each (simplest batch helper) |
+| `speak_batch` | Multiple texts with per-item voice/mood/filename/settings control |
+| `preview_text_enhancement` | Preview symbol expansion and pause cleanup before synthesis |
 | `speak_script` | Multi-character dialogue |
 | `open_output_folder` | Open the MP3 output folder in Finder / Explorer |
 | `generate_sound_effect` | Ambient / background audio |
@@ -152,6 +156,63 @@ Generate thunderstorm at night
 | `set_default_mood` | Set a persistent mood |
 | `add_favorite_voice` | Save a voice by name |
 | `remove_favorite_voice` | Remove a saved voice |
+
+---
+
+## 🧠 Text Enhancement
+
+By default, `speak`, `speak_texts`, and `speak_batch` pre-process text to make ElevenLabs read it more naturally.
+
+That includes things like:
+
+- `$500` → `500 dollars`
+- `80%` → `80 percent`
+- `...` → a short pause
+- `—` → a natural spoken pause
+- cleanup of awkward symbol-heavy phrasing such as `@`, `&`, `+`, `=` and similar cases
+
+Preview changes before synthesis:
+
+```text
+preview_text_enhancement("Earn $500/day — guaranteed! Growth is up 80%...")
+```
+
+Disable enhancement when you want the raw text sent as-is:
+
+```text
+speak("Raw symbols stay untouched here: $500 @ 80%...", enhance_text=False)
+```
+
+---
+
+## 🔁 Batch Speech
+
+There are now two batch flows, depending on how much control you want:
+
+- `speak_texts(...)` for the fastest path: pass a plain list of strings and get one MP3 per text.
+- `speak_batch(...)` when each item may need its own voice, mood, preset, filename, or fine-tuned settings.
+
+Simple batch example:
+
+```text
+speak_texts([
+  "Welcome back.",
+  "Today we're covering the weekly update.",
+  "Thanks for watching."
+], voice="Rachel", mood="professional")
+```
+
+Per-item batch example:
+
+```text
+speak_batch([
+  {"text": "Welcome back.", "voice": "Rachel", "filename": "intro.mp3"},
+  {"text": "Breaking news...", "voice": "Adam", "mood": "newscast"},
+  {"text": "Earn $500/day — guaranteed!", "mood": "sarcastic"}
+], enhance_text=True)
+```
+
+Both batch tools support `enhance_text=True` by default and will note when text was automatically cleaned up before synthesis.
 
 ---
 
