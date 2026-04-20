@@ -1,0 +1,3 @@
+mcp>=1.0.0
+elevenlabs>=1.9.0
+pydub>=0.25.1      # optional — needed only for speak_script() merging
