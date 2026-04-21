@@ -38,7 +38,8 @@ cd vox-mcp
 ### 2. Install
 
 ```bash
-python install.py
+python3 install.py
+# or: python install.py
 ```
 
 This creates a local `.venv`, installs dependencies into it, automatically adds vox-mcp to your Claude Desktop config, and optionally lets you save your ElevenLabs API key during install.
@@ -51,7 +52,7 @@ Quit and reopen Claude Desktop.
 
 You can do this in either place:
 
-- during `python install.py`, when the installer prompts for it
+- during `python3 install.py`, when the installer prompts for it
 - later in Claude, by typing:
 
 ```
@@ -244,7 +245,7 @@ You can edit this directly or use commands in Claude to update it.
 
 ## 📦 Requirements
 
-- Python 3.10+
+- Python 3.10+ (use `python3` on most systems)
 - [Claude Desktop](https://claude.ai/download)
 - [ElevenLabs account](https://elevenlabs.io) (free tier: 10,000 chars/month)
 - `pydub` + `ffmpeg` — optional, only needed for `speak_script` merging

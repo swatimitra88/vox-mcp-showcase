@@ -3,7 +3,8 @@
 Text-to-Speech MCP — one-click installer.
 
 Run this once:
-    python install.py
+    python3 install.py
+    # or: python install.py
 
 What it does:
     1. Creates a local virtual environment for vox-mcp
@@ -13,8 +14,8 @@ What it does:
     5. Optionally saves your ElevenLabs API key
     6. Tells you to restart Claude Desktop
 
-After that, open Claude Desktop and type:
-    "tts setup"   ← see your status
+After that, open Claude Desktop and say:
+    "show my TTS setup"          ← see your status
     "set my ElevenLabs API key to sk-xxxx"
 """
 import getpass
@@ -186,8 +187,8 @@ def maybe_configure_api_key() -> bool:
         bool: True if a validated key was saved, False otherwise.
     """
     print_step(4, "Optional: save your ElevenLabs API key now")
-    print("      Press Enter to skip and set it later in Claude with:")
-    print('      set_api_key("sk-...")')
+    print("      Press Enter to skip and set it later — just say this in Claude:")
+    print('      "set my ElevenLabs API key to sk-xxxx"')
 
     api_key = getpass.getpass("      ElevenLabs API key: ").strip()
     if not api_key:
@@ -202,7 +203,7 @@ def maybe_configure_api_key() -> bool:
     if not ok:
         print_warn("API key validation failed — not saving it.")
         print_warn(message)
-        print('      You can still set it later in Claude with: set_api_key("sk-...")')
+        print('      You can still set it later — say in Claude: "set my ElevenLabs API key to sk-xxxx"')
         return False
 
     cfg = load_server_config()
@@ -216,9 +217,10 @@ def maybe_configure_api_key() -> bool:
 def print_done(api_key_saved: bool):
     api_key_msg = (
         "   3. Your ElevenLabs API key was saved during install.\n"
-        '      You can update it anytime in Claude with: set_api_key("sk-...")\n'
+        '      To update it anytime, say in Claude:\n'
+        '        "set my ElevenLabs API key to sk-xxxx"\n'
         if api_key_saved else
-        '   3. Add your ElevenLabs API key in Claude:\n'
+        '   3. Add your ElevenLabs API key — say this in Claude:\n'
         '        "set my ElevenLabs API key to sk-xxxx"\n'
         "      (get it free at elevenlabs.io → Profile → API Keys)\n"
     )
@@ -233,7 +235,7 @@ def print_done(api_key_saved: bool):
    1. Restart Claude Desktop (quit and reopen it)
 
    2. In Claude, type:
-        "tts setup"
+        "show my TTS setup"
 
 {api_key_msg}
 
