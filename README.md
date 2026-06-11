@@ -23,6 +23,13 @@ Just talk to Claude normally:
 | *"Clean up the background noise in this recording"* | Voice isolation |
 | *"Clone my voice from these samples"* | Custom voice cloning |
 | *"Open my audio folder"* | Opens output folder in Finder/Explorer |
+| *"Generate an image of a rainy Paris street at night"* | Creates a PNG via Stability AI |
+| *"Make 4 variations of a coffee brand logo, square"* | Batch image generation with style control |
+| *"Create a 10-second video from these 5 images with rain sounds"* | Assembles MP4 with transitions + audio |
+| *"List all PNGs in my Downloads folder"* | Feeds images into video pipeline |
+| *"Describe what's in this photo"* | Full image description via Gemini vision |
+| *"What does the text in this screenshot say?"* | Visual Q&A on any image |
+| *"What objects are in this product photo?"* | Object detection |
 
 ---
 
@@ -145,6 +152,15 @@ Generate thunderstorm at night
 | `preview_text_enhancement` | Preview symbol expansion and pause cleanup before synthesis |
 | `speak_script` | Multi-character dialogue |
 | `open_output_folder` | Open the MP3 output folder in Finder / Explorer |
+| `generate_image` | Text prompt → PNG via Stability AI (Core or Ultra model) |
+| `set_stability_api_key` | Save your Stability AI key for image generation |
+| `describe_image` | Describe what's in any image file (Gemini vision) |
+| `ask_image` | Ask a specific question about an image |
+| `detect_objects` | List all objects detected in an image |
+| `set_google_api_key` | Save your Google API key for image understanding |
+| `images_from_folder` | List image files in a folder to feed into video creation |
+| `audio_from_folder` | List audio files in a folder to feed into video creation |
+| `create_video` | Combine images + audio into an MP4 with transitions |
 | `generate_sound_effect` | Ambient / background audio |
 | `speech_to_speech` | Transform voice in an audio file |
 | `transcribe` | Audio file → text |
@@ -220,6 +236,96 @@ Both batch tools support `enhance_text=True` by default and will note when text 
 
 ---
 
+## 🖼️ Image Generation
+
+Generate images from any text prompt using **Stability AI**, directly in Claude:
+
+```
+Generate an image of a golden retriever on a beach at sunset
+Make a minimalist logo for a coffee brand, flat design, pastel colours
+Create 4 variations of a futuristic city skyline, 16:9 cinematic
+Generate a photorealistic portrait of a street musician in evening rain
+```
+
+### Setup (one time)
+
+Get a free Stability AI key at **[platform.stability.ai](https://platform.stability.ai)** (25 free credits on sign-up), then in Claude:
+
+```
+set my Stability AI key to sk-...
+```
+
+vox-mcp validates it live before saving.
+
+### Aspect ratios
+
+| Ratio | Best for |
+|---|---|
+| `1:1` | Social media posts, profile pictures |
+| `16:9` | YouTube thumbnails, wallpapers, banners |
+| `9:16` | Instagram Stories, TikTok, Reels |
+| `2:3` | Portraits, Pinterest |
+| `21:9` | Cinematic / ultra-wide |
+
+### Models
+
+| Model | What it does |
+|---|---|
+| `core` | Stability Core — fast, balanced quality (default) |
+| `ultra` | Stability Ultra — highest detail and realism |
+
+### Styles
+
+`photographic`, `cinematic`, `anime`, `digital-art`, `fantasy-art`, `3d-model`, `comic-book`, `neon-punk`, `origami`, and more.
+
+---
+
+## 🎬 Video Creation
+
+Combine a set of images and audio files into a polished MP4 — all from within Claude:
+
+```
+Create a 10-second video from the 5 images in ~/Downloads/frames with the rain audio in ~/Downloads/sounds
+Make a video with xfade transitions, 2 seconds per image
+List all PNGs in my frames folder
+```
+
+Two helper tools feed the pipeline:
+
+- `images_from_folder` — scans a folder and returns image paths sorted by name, date, or size
+- `audio_from_folder` — same for MP3/WAV/M4A files
+- `create_video` — ffmpeg two-pass encode: silent video with crossfade transitions, then mixed audio overlay
+
+**Requires ffmpeg** — install once:
+```bash
+brew install ffmpeg   # macOS
+apt-get install ffmpeg  # Ubuntu
+```
+
+---
+
+## 🔍 Image Understanding
+
+Analyse any image on your computer using Google Gemini vision — describe it, ask questions about it, or detect what's in it.
+
+```
+Describe this image: /Users/you/Downloads/photo.jpg
+What brand is the logo in this screenshot?
+How many people are in this photo?
+List all the objects in this product image
+What does the text in this receipt say?
+```
+
+All three tools work with **PNG, JPEG, WEBP, HEIC, and HEIF** files and use the same Google API key as image generation.
+
+| Tool | Use it when... |
+|---|---|
+| `describe_image` | You want a full description of what's in an image |
+| `ask_image` | You have a specific question about an image |
+| `detect_objects` | You want a catalogue of everything in a scene |
+
+---
+
 ## ⚙️ Configuration
 
 All settings live in `config.json`:
@@ -227,6 +333,8 @@ All settings live in `config.json`:
 ```json
 {
   "api_key": "YOUR_ELEVENLABS_API_KEY",
+  "google_api_key": "YOUR_GOOGLE_API_KEY",
+  "stability_api_key": "YOUR_STABILITY_API_KEY",
   "default_voice": "Rachel",
   "default_preset": "balanced",
   "default_mood": null,
@@ -240,6 +348,16 @@ All settings live in `config.json`:
 ```
 
 You can edit this directly or use commands in Claude to update it.
+
+**Keep your real keys out of git.** Create a `config.local.json` next to `config.json` (it is git-ignored) and put your actual keys there — vox-mcp merges both files at startup, with `config.local.json` winning:
+
+```json
+{
+  "api_key": "sk_your_real_elevenlabs_key",
+  "google_api_key": "AIza_your_real_google_key",
+  "stability_api_key": "sk-your_real_stability_key"
+}
+```
 
 ---
 

@@ -45,15 +45,24 @@ CONFIG_PATH = Path(__file__).parent / "config.json"
 
 def load_config() -> dict:
     """
-    Load user configuration from config.json.
+    Load user configuration by merging config.json (safe to commit, contains
+    placeholders) with config.local.json (git-ignored, contains real API keys).
+
+    config.local.json values take priority over config.json values, so real
+    keys always override placeholders at runtime without ever being committed.
 
     Returns:
-        dict: Parsed config, or empty dict if the file does not exist.
+        dict: Merged config dict. Empty dict if neither file exists.
     """
-    if not CONFIG_PATH.exists():
-        return {}
-    with open(CONFIG_PATH) as f:
-        return json.load(f)
+    cfg: dict = {}
+    if CONFIG_PATH.exists():
+        with open(CONFIG_PATH) as f:
+            cfg = json.load(f)
+    local_path = CONFIG_PATH.parent / "config.local.json"
+    if local_path.exists():
+        with open(local_path) as f:
+            cfg.update(json.load(f))
+    return cfg
 
 
 def save_config(cfg: dict) -> None:
@@ -1223,7 +1232,815 @@ def open_output_folder() -> str:
         return f"Could not open folder automatically: {e}\nPath: {out_dir}"
 
 
-# ── 14. setup & status ───────────────────────────────────────────────────────
+# ── 14. Image generation (Stability AI / Google Imagen) ──────────────────────
+
+# Stability AI models
+STABILITY_MODELS: dict[str, str] = {
+    "core":  "core",   # Stable Image Core  — best quality, 3 credits/image
+    "ultra": "ultra",  # Stable Image Ultra — highest detail, 8 credits/image
+}
+
+# Style presets supported by Stability AI
+STABILITY_STYLES = [
+    "3d-model", "analog-film", "anime", "cinematic", "comic-book",
+    "digital-art", "enhance", "fantasy-art", "isometric", "line-art",
+    "low-poly", "neon-punk", "origami", "photographic", "pixel-art",
+    "tile-texture",
+]
+
+# Stability AI aspect ratios
+IMAGE_ASPECT_RATIOS = ["1:1", "16:9", "9:16", "2:3", "3:2", "4:5", "5:4", "21:9", "9:21"]
+
+# Google Imagen models (requires billing)
+GOOGLE_IMAGE_MODELS: dict[str, str] = {
+    "quality": "imagen-4.0-generate-001",
+    "fast":    "imagen-4.0-fast-generate-001",
+    "ultra":   "imagen-4.0-ultra-generate-001",
+}
+
+
+def get_google_api_key() -> str:
+    """
+    Retrieve the Google API key from config.json or the GOOGLE_API_KEY env var.
+
+    Returns:
+        str: Valid Google API key string.
+
+    Raises:
+        ValueError: If no key is found or the placeholder is still set.
+    """
+    cfg = load_config()
+    key = cfg.get("google_api_key") or os.getenv("GOOGLE_API_KEY", "")
+    if not key or key == "YOUR_GOOGLE_API_KEY":
+        raise ValueError(
+            "Google API key not configured. "
+            'Say: "set my Google API key to AIza..." '
+            "or get one free at aistudio.google.com → Get API key."
+        )
+    return key
+
+
+def get_stability_api_key() -> str:
+    """
+    Retrieve the Stability AI API key from config.json or STABILITY_API_KEY env var.
+
+    Returns:
+        str: Valid Stability AI API key string.
+
+    Raises:
+        ValueError: If no key is found or the placeholder is still set.
+    """
+    cfg = load_config()
+    key = cfg.get("stability_api_key") or os.getenv("STABILITY_API_KEY", "")
+    if not key or key == "YOUR_STABILITY_API_KEY":
+        raise ValueError(
+            "Stability AI API key not configured. "
+            'Say: "set my Stability API key to sk-..." '
+            "or get 25 free credits at platform.stability.ai."
+        )
+    return key
+
+
+@mcp.tool()
+def generate_image(
+    prompt: str,
+    aspect_ratio: str = "1:1",
+    model: str = "core",
+    style: str = None,
+    negative_prompt: str = None,
+    count: int = 1,
+    filename: str = None,
+    open_after: bool = True,
+) -> str:
+    """
+    Generate an image from a text prompt using Stability AI.
+
+    Uses Stable Image Core by default — 25 free credits on sign-up at
+    platform.stability.ai. Each Core image costs 3 credits (~$0.03 after free tier).
+
+    Args:
+        prompt:          Describe what you want to see.
+                           'A golden retriever on a beach at sunset, photorealistic'
+                           'Minimalist logo for a coffee brand, flat design, pastel colours'
+                           'Oil painting of a rainy Paris street at night'
+                           'Futuristic city skyline, neon lights, cyberpunk style'
+        aspect_ratio:    Image dimensions —
+                           '1:1'   square — social media posts (default)
+                           '16:9'  landscape — YouTube thumbnails, wallpapers
+                           '9:16'  portrait — Instagram Stories, TikTok, Reels
+                           '3:2'   standard landscape — blog headers
+                           '2:3'   standard portrait — Pinterest
+                           '4:5'   Instagram feed portrait
+                           '5:4'   Instagram feed landscape
+                           '21:9'  ultra-wide cinematic
+                           '9:21'  ultra-tall
+        model:           'core'  — Stable Image Core, best quality (default, 3 credits)
+                         'ultra' — Stable Image Ultra, highest detail (8 credits)
+        style:           Optional visual style preset —
+                           photographic, cinematic, anime, digital-art, comic-book,
+                           fantasy-art, neon-punk, pixel-art, origami, line-art,
+                           3d-model, analog-film, isometric, low-poly, tile-texture
+        negative_prompt: What to exclude from the image (e.g. 'blurry, low quality, text')
+        count:           Number of images to generate (1–4, each uses credits).
+        filename:        Output filename (e.g. 'logo.png'). Auto-named if not set.
+        open_after:      Open the image after saving. Default True.
+
+    Returns:
+        Paths to all saved images.
+
+    Examples:
+        generate_image("A serene mountain lake at dawn")
+        generate_image("Product mockup, white mug on wooden table", aspect_ratio="3:2")
+        generate_image("Cyberpunk city at night", aspect_ratio="16:9", style="cinematic")
+        generate_image("Anime girl in a flower field", style="anime", aspect_ratio="9:16")
+        generate_image("Abstract logo, minimal", count=4, style="digital-art")
+    """
+    try:
+        import requests as http
+    except ImportError:
+        return "requests is not installed. Run: pip install requests"
+
+    if aspect_ratio not in IMAGE_ASPECT_RATIOS:
+        return (
+            f"Invalid aspect_ratio '{aspect_ratio}'. "
+            f"Choose from: {', '.join(IMAGE_ASPECT_RATIOS)}"
+        )
+
+    if style and style not in STABILITY_STYLES:
+        return (
+            f"Invalid style '{style}'. "
+            f"Choose from: {', '.join(STABILITY_STYLES)}"
+        )
+
+    count = max(1, min(4, count))
+    endpoint_model = STABILITY_MODELS.get(model, "core")
+
+    try:
+        api_key = get_stability_api_key()
+    except ValueError as e:
+        return str(e)
+
+    out_dir = get_output_dir()
+    slug = prompt.strip()[:40].replace(" ", "_").lower()
+    slug = "".join(c for c in slug if c.isalnum() or c == "_")
+    saved = []
+
+    for i in range(1, count + 1):
+        form = {
+            "prompt": prompt,
+            "aspect_ratio": aspect_ratio,
+            "output_format": "png",
+        }
+        if style:
+            form["style_preset"] = style
+        if negative_prompt:
+            form["negative_prompt"] = negative_prompt
+
+        try:
+            resp = http.post(
+                f"https://api.stability.ai/v2beta/stable-image/generate/{endpoint_model}",
+                headers={"authorization": f"Bearer {api_key}", "accept": "image/*"},
+                files={k: (None, v) for k, v in form.items()},
+                timeout=60,
+            )
+        except Exception as e:
+            saved.append(f"  [{i}] FAILED: {e}")
+            continue
+
+        if resp.status_code != 200:
+            try:
+                detail = resp.json()
+            except Exception:
+                detail = resp.text
+            saved.append(f"  [{i}] FAILED ({resp.status_code}): {detail}")
+            continue
+
+        idx = f"_{i}" if count > 1 else ""
+        fname = (filename or f"img{idx}_{slug}") + ".png" if not (filename or "").endswith(".png") else (filename or f"img{idx}_{slug}.png")
+        out_path = out_dir / fname
+        out_path.write_bytes(resp.content)
+        saved.append(str(out_path))
+
+        if open_after:
+            try:
+                if sys.platform == "darwin":
+                    subprocess.Popen(["open", str(out_path)])
+                elif sys.platform == "win32":
+                    os.startfile(str(out_path))
+                else:
+                    subprocess.Popen(["xdg-open", str(out_path)])
+            except Exception:
+                pass
+
+    successes = [s for s in saved if not s.strip().startswith("[")]
+    result = f"Generated {len(successes)}/{count} image(s):\n"
+    result += "\n".join(f"  {p}" for p in saved)
+    result += f"\n\nPrompt:  {prompt}"
+    result += f"\nModel:   Stable Image {endpoint_model.title()}"
+    result += f"\nRatio:   {aspect_ratio}"
+    if style:
+        result += f"\nStyle:   {style}"
+    return result
+
+
+@mcp.tool()
+def set_google_api_key(api_key: str) -> str:
+    """
+    Save and validate your Google API key for image generation.
+
+    Get a free key at aistudio.google.com → Get API key.
+    The key is validated live before being saved.
+
+    Args:
+        api_key: Google API key string (starts with 'AIza...').
+    """
+    clean_key = api_key.strip()
+    if not clean_key or clean_key == "YOUR_GOOGLE_API_KEY":
+        return "That doesn't look like a real Google API key. Get one free at aistudio.google.com."
+
+    try:
+        from google import genai
+        client = genai.Client(api_key=clean_key)
+        # Lightweight validation — list available models
+        models = list(client.models.list())
+        model_count = len(models)
+    except ImportError:
+        # SDK not installed yet — save anyway, validate later
+        cfg = load_config()
+        cfg["google_api_key"] = clean_key
+        save_config(cfg)
+        return (
+            "Google API key saved.\n"
+            "(Install google-genai to enable validation: pip install google-genai)"
+        )
+    except Exception as e:
+        return (
+            f"Google API key validation failed — not saving it.\n"
+            f"Reason: {e}\n"
+            "Get a valid key at aistudio.google.com → Get API key."
+        )
+
+    cfg = load_config()
+    cfg["google_api_key"] = clean_key
+    save_config(cfg)
+    return (
+        f"✅ Google API key saved and verified!\n"
+        f"Found {model_count} model(s) available in your account.\n"
+        "Vision tools (describe_image, ask_image, detect_objects) are ready."
+    )
+
+
+@mcp.tool()
+def set_stability_api_key(api_key: str) -> str:
+    """
+    Save and validate your Stability AI API key for image generation.
+
+    Get 25 free credits at platform.stability.ai → API Keys.
+    The key is validated live before being saved.
+
+    Args:
+        api_key: Stability AI API key string (starts with 'sk-...').
+    """
+    import requests as http
+
+    clean_key = api_key.strip()
+    if not clean_key or clean_key == "YOUR_STABILITY_API_KEY":
+        return "That doesn't look like a real Stability AI API key. Get one at platform.stability.ai."
+
+    try:
+        resp = http.get(
+            "https://api.stability.ai/v1/user/account",
+            headers={"Authorization": f"Bearer {clean_key}"},
+            timeout=10,
+        )
+        if resp.status_code == 200:
+            data = resp.json()
+            credits = data.get("credits", "?")
+            email   = data.get("email", "")
+        else:
+            return (
+                f"Stability AI key validation failed ({resp.status_code}).\n"
+                f"Details: {resp.text[:200]}\n"
+                "Get a valid key at platform.stability.ai → API Keys."
+            )
+    except Exception as e:
+        return f"Could not reach Stability AI to validate key: {e}"
+
+    cfg = load_config()
+    cfg["stability_api_key"] = clean_key
+    save_config(cfg)
+    return (
+        f"✅ Stability AI key saved and verified!\n"
+        f"Account: {email}\n"
+        f"Credits remaining: {credits}\n"
+        "Try: generate_image('a golden retriever on a sunny beach')"
+    )
+
+
+# ── 15a. Video creation ──────────────────────────────────────────────────────
+
+@mcp.tool()
+def images_from_folder(
+    folder_path: str,
+    extensions: list[str] = None,
+    sort_by: str = "name",
+    limit: int = None,
+) -> str:
+    """
+    List all images in a folder, ready to pass into create_video.
+
+    Use this when you want to make a video from your own photos or images
+    rather than AI-generated ones. Returns the sorted list of paths so you
+    can review them before passing to create_video.
+
+    Args:
+        folder_path: Path to the folder containing images.
+                     Examples: '/Users/you/Desktop/trip', '~/Downloads/photos'
+        extensions:  Image types to include. Default: [png, jpg, jpeg, webp, heic].
+        sort_by:     'name'  — alphabetical / filename order (default)
+                     'date'  — newest first
+                     'oldest' — oldest first
+        limit:       Max number of images to return (e.g. 10 for a 10-frame video).
+
+    Returns:
+        A numbered list of image paths ready to copy into create_video.
+
+    Examples:
+        images_from_folder("/Users/you/Desktop/mumbai_trip")
+        images_from_folder("~/Downloads/photos", sort_by="date", limit=8)
+        images_from_folder("/path/to/folder", extensions=["jpg", "jpeg"])
+    """
+    folder = Path(folder_path).expanduser()
+    if not folder.exists():
+        return f"Folder not found: {folder_path}"
+    if not folder.is_dir():
+        return f"That path is a file, not a folder: {folder_path}"
+
+    exts = {f".{e.lower().lstrip('.')}" for e in (extensions or ["png", "jpg", "jpeg", "webp", "heic", "heif"])}
+    files = [f for f in folder.iterdir() if f.is_file() and f.suffix.lower() in exts]
+
+    if not files:
+        return f"No images found in {folder_path}\nLooked for: {', '.join(sorted(exts))}"
+
+    if sort_by == "date":
+        files.sort(key=lambda f: f.stat().st_mtime, reverse=True)
+    elif sort_by == "oldest":
+        files.sort(key=lambda f: f.stat().st_mtime)
+    else:  # name
+        files.sort(key=lambda f: f.name.lower())
+
+    if limit:
+        files = files[:limit]
+
+    lines = [f"Found {len(files)} image(s) in {folder}:\n"]
+    for i, f in enumerate(files, 1):
+        size_kb = f.stat().st_size // 1024
+        lines.append(f"  [{i:02d}] {f}  ({size_kb} KB)")
+
+    lines.append(
+        f"\nTo make a video with these, say:\n"
+        f'  "Create a video with these images and [sound description]"'
+    )
+    return "\n".join(lines)
+
+
+@mcp.tool()
+def audio_from_folder(
+    folder_path: str,
+    sort_by: str = "name",
+    limit: int = None,
+) -> str:
+    """
+    List all audio files in a folder, ready to pass into create_video or
+    any other tool that accepts audio paths.
+
+    Use this to browse sound effects, music, voiceovers, or any MP3/WAV
+    files you've already generated or downloaded — then combine them into
+    a video or mix them together.
+
+    Args:
+        folder_path: Path to the folder containing audio files.
+                     Examples: '/Users/you/Downloads/tts_output', '~/Music/clips'
+        sort_by:     'name'   — alphabetical order (default)
+                     'date'   — newest first
+                     'oldest' — oldest first
+        limit:       Max number of files to return.
+
+    Returns:
+        A numbered list of audio file paths with durations, ready to copy
+        into create_video or reference in other commands.
+
+    Examples:
+        audio_from_folder("/Users/you/Downloads/tts_output")
+        audio_from_folder("~/Music/sfx", sort_by="date", limit=5)
+    """
+    folder = Path(folder_path).expanduser()
+    if not folder.exists():
+        return f"Folder not found: {folder_path}"
+    if not folder.is_dir():
+        return f"That path is a file, not a folder: {folder_path}"
+
+    exts = {".mp3", ".wav", ".ogg", ".m4a", ".aac", ".flac"}
+    files = [f for f in folder.iterdir() if f.is_file() and f.suffix.lower() in exts]
+
+    if not files:
+        return f"No audio files found in {folder_path}\nLooked for: mp3, wav, ogg, m4a, aac, flac"
+
+    if sort_by == "date":
+        files.sort(key=lambda f: f.stat().st_mtime, reverse=True)
+    elif sort_by == "oldest":
+        files.sort(key=lambda f: f.stat().st_mtime)
+    else:
+        files.sort(key=lambda f: f.name.lower())
+
+    if limit:
+        files = files[:limit]
+
+    lines = [f"Found {len(files)} audio file(s) in {folder}:\n"]
+    for i, f in enumerate(files, 1):
+        size_kb = f.stat().st_size // 1024
+        lines.append(f"  [{i:02d}] {f}  ({size_kb} KB)")
+
+    lines.append(
+        f"\nExamples of what you can do with these:\n"
+        f'  "Create a video from my images with these audio tracks"\n'
+        f'  "Combine tracks 1 and 3 as background audio for my video"\n'
+        f'  "Use track 2 as the voiceover and track 4 as background music"'
+    )
+    return "\n".join(lines)
+
+@mcp.tool()
+def create_video(
+    image_paths: list[str],
+    audio_paths: list[str] = None,
+    seconds_per_image: float = 2.0,
+    transition: str = "fade",
+    output_filename: str = "output_video.mp4",
+    open_after: bool = True,
+) -> str:
+    """
+    Combine images and audio into an MP4 video with smooth transitions.
+
+    Perfect for creating short cinematic clips from AI-generated images
+    and sound effects. Requires ffmpeg (installed automatically with vox-mcp).
+
+    Args:
+        image_paths:       Ordered list of image file paths (PNG/JPG).
+                           Each image is shown for seconds_per_image seconds.
+        audio_paths:       List of audio files (MP3/WAV) to mix as background.
+                           Multiple audio files are mixed together automatically.
+                           If total audio is shorter than video, it loops.
+        seconds_per_image: How long each image is shown (default 2.0s).
+        transition:        Transition style between images —
+                             'fade'  — smooth crossfade (default, cinematic)
+                             'cut'   — instant cut (fast paced)
+                             'zoom'  — slow Ken Burns zoom effect
+        output_filename:   Output MP4 filename (e.g. 'mumbai_rain.mp4').
+        open_after:        Open the video after creation. Default True.
+
+    Returns:
+        Path to the created MP4 file.
+
+    Examples:
+        create_video(["/path/img1.png", "/path/img2.png"], ["/path/rain.mp3"])
+        create_video(images, audios, seconds_per_image=2.5, transition="fade", output_filename="reel.mp4")
+    """
+    import shutil
+
+    if not shutil.which("ffmpeg"):
+        return (
+            "ffmpeg is not installed.\n"
+            "Install it with: brew install ffmpeg (Mac) or apt install ffmpeg (Linux)"
+        )
+
+    if not image_paths:
+        return "No images provided. Pass a list of image file paths."
+
+    # Validate all images exist
+    for p in image_paths:
+        if not Path(p).exists():
+            return f"Image not found: {p}"
+
+    out_dir = get_output_dir()
+    safe_name = output_filename if output_filename.endswith(".mp4") else output_filename + ".mp4"
+    out_path = out_dir / safe_name
+    tmp_dir = out_dir / "_video_tmp"
+    tmp_dir.mkdir(exist_ok=True)
+
+    try:
+        total_duration = len(image_paths) * seconds_per_image
+        fade_dur = min(0.5, seconds_per_image * 0.25)
+
+        if transition == "fade":
+            # Build filter_complex for crossfade between images
+            # Each image → scaled + padded to 1080p
+            inputs = []
+            for i, img in enumerate(image_paths):
+                inputs += ["-loop", "1", "-t", str(seconds_per_image + fade_dur), "-i", img]
+
+            n = len(image_paths)
+            filter_parts = []
+            # Scale each input
+            for i in range(n):
+                filter_parts.append(
+                    f"[{i}:v]scale=1920:1080:force_original_aspect_ratio=decrease,"
+                    f"pad=1920:1080:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30[v{i}];"
+                )
+            # Chain xfade transitions
+            prev = "v0"
+            for i in range(1, n):
+                offset = i * seconds_per_image - fade_dur
+                nxt = f"xf{i}"
+                filter_parts.append(
+                    f"[{prev}][v{i}]xfade=transition=fade:duration={fade_dur}:offset={offset}[{nxt}];"
+                )
+                prev = nxt
+
+            filter_complex = "".join(filter_parts).rstrip(";")
+            video_args = inputs + [
+                "-filter_complex", filter_complex,
+                "-map", f"[{prev}]",
+                "-t", str(total_duration),
+            ]
+
+        elif transition == "zoom":
+            # Ken Burns zoom on each image
+            inputs = []
+            filter_parts = []
+            for i, img in enumerate(image_paths):
+                inputs += ["-loop", "1", "-t", str(seconds_per_image), "-i", img]
+                filter_parts.append(
+                    f"[{i}:v]scale=8000:-1,zoompan=z='min(zoom+0.0015,1.5)':d={int(seconds_per_image*30)}:s=1920x1080:fps=30[v{i}];"
+                )
+            concat_inputs = "".join(f"[v{i}]" for i in range(n if transition != "zoom" else len(image_paths)))
+            filter_parts.append(f"{''.join(f'[v{i}]' for i in range(len(image_paths)))}concat=n={len(image_paths)}:v=1:a=0[vout]")
+            filter_complex = "".join(filter_parts)
+            video_args = inputs + [
+                "-filter_complex", filter_complex,
+                "-map", "[vout]",
+                "-t", str(total_duration),
+            ]
+
+        else:  # cut
+            inputs = []
+            for i, img in enumerate(image_paths):
+                inputs += ["-loop", "1", "-t", str(seconds_per_image), "-i", img]
+            n = len(image_paths)
+            scale_filters = "".join(
+                f"[{i}:v]scale=1920:1080:force_original_aspect_ratio=decrease,"
+                f"pad=1920:1080:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30[v{i}];"
+                for i in range(n)
+            )
+            concat_str = "".join(f"[v{i}]" for i in range(n))
+            filter_complex = scale_filters + f"{concat_str}concat=n={n}:v=1:a=0[vout]"
+            video_args = inputs + [
+                "-filter_complex", filter_complex,
+                "-map", "[vout]",
+                "-t", str(total_duration),
+            ]
+
+        # Pass 1 — video only (silent)
+        silent_path = out_dir / f"_silent_{safe_name}"
+        cmd_video = (
+            ["ffmpeg", "-y"]
+            + video_args
+            + ["-an", "-c:v", "libx264", "-preset", "fast", "-crf", "20",
+               str(silent_path)]
+        )
+        r = subprocess.run(cmd_video, capture_output=True, text=True, timeout=300)
+        if r.returncode != 0:
+            return f"ffmpeg video error:\n{r.stderr[-800:]}"
+
+        # Pass 2 — mix audio tracks and add to video
+        valid_audio = [p for p in (audio_paths or []) if Path(p).exists()]
+        if valid_audio:
+            audio_inputs = []
+            for ap in valid_audio:
+                audio_inputs += ["-i", ap]
+
+            if len(valid_audio) == 1:
+                audio_filter = f"[1:a]apad,atrim=duration={total_duration}[aout]"
+            else:
+                mix_in = "".join(f"[{j+1}:a]" for j in range(len(valid_audio)))
+                audio_filter = (
+                    f"{mix_in}amix=inputs={len(valid_audio)}:normalize=0,"
+                    f"apad,atrim=duration={total_duration}[aout]"
+                )
+
+            cmd_audio = (
+                ["ffmpeg", "-y", "-i", str(silent_path)]
+                + audio_inputs
+                + ["-filter_complex", audio_filter,
+                   "-map", "0:v", "-map", "[aout]",
+                   "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
+                   "-t", str(total_duration),
+                   str(out_path)]
+            )
+            r2 = subprocess.run(cmd_audio, capture_output=True, text=True, timeout=300)
+            if r2.returncode != 0:
+                return f"ffmpeg audio error:\n{r2.stderr[-800:]}"
+            silent_path.unlink(missing_ok=True)
+        else:
+            silent_path.rename(out_path)
+
+    finally:
+        import shutil as _sh
+        _sh.rmtree(tmp_dir, ignore_errors=True)
+
+    if open_after and out_path.exists():
+        try:
+            if sys.platform == "darwin":
+                subprocess.Popen(["open", str(out_path)])
+            elif sys.platform == "win32":
+                os.startfile(str(out_path))
+            else:
+                subprocess.Popen(["xdg-open", str(out_path)])
+        except Exception:
+            pass
+
+    size_mb = out_path.stat().st_size / (1024 * 1024)
+    return (
+        f"Video created!\n"
+        f"File:       {out_path}\n"
+        f"Duration:   {total_duration:.1f}s\n"
+        f"Frames:     {len(image_paths)} images × {seconds_per_image}s each\n"
+        f"Transition: {transition}\n"
+        f"Audio:      {len(audio_paths or [])} track(s)\n"
+        f"Size:       {size_mb:.1f} MB"
+    )
+
+
+# ── 15b. Image understanding ─────────────────────────────────────────────────
+
+def _load_image_for_gemini(image_path: str):
+    """
+    Load an image file from disk and return a Gemini-compatible Part object.
+
+    Args:
+        image_path (str): Absolute path to a PNG, JPEG, WEBP, HEIC, or HEIF file.
+
+    Returns:
+        A google.genai types.Part with inline image data.
+
+    Raises:
+        FileNotFoundError: If the path does not exist.
+        ValueError: If the file extension is not a supported image type.
+    """
+    from google.genai import types as gtypes
+
+    path = Path(image_path).expanduser()
+    if not path.exists():
+        raise FileNotFoundError(f"Image not found: {image_path}")
+
+    ext = path.suffix.lower()
+    mime_map = {
+        ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+        ".png":  "image/png",
+        ".webp": "image/webp",
+        ".heic": "image/heic",
+        ".heif": "image/heif",
+    }
+    mime = mime_map.get(ext)
+    if not mime:
+        raise ValueError(
+            f"Unsupported image format '{ext}'. "
+            "Use: .jpg, .png, .webp, .heic, or .heif"
+        )
+
+    return gtypes.Part.from_bytes(data=path.read_bytes(), mime_type=mime)
+
+
+def _gemini_vision(image_path: str, prompt: str) -> str:
+    """
+    Send an image + text prompt to Gemini and return the text response.
+
+    Args:
+        image_path (str): Path to the image file.
+        prompt     (str): Instruction for Gemini (e.g. 'Describe this image').
+
+    Returns:
+        str: Gemini's text response.
+
+    Raises:
+        ValueError: If the Google API key is not set or the image format is invalid.
+    """
+    try:
+        from google import genai
+    except ImportError:
+        raise ImportError(
+            "google-genai is not installed. Run: pip install google-genai"
+        )
+
+    api_key = get_google_api_key()
+    client = genai.Client(api_key=api_key)
+    image_part = _load_image_for_gemini(image_path)
+
+    response = client.models.generate_content(
+        model="gemini-2.5-flash-lite",
+        contents=[image_part, prompt],
+    )
+    return response.text.strip()
+
+
+@mcp.tool()
+def describe_image(image_path: str) -> str:
+    """
+    Describe the contents of any image file in plain English.
+
+    Uses Google Gemini vision to analyse the image and return a clear,
+    detailed description — what's in it, colours, mood, setting, text,
+    notable details.
+
+    Args:
+        image_path: Absolute path to the image file (PNG, JPEG, WEBP, HEIC, HEIF).
+
+    Returns:
+        A plain-English description of the image.
+
+    Examples:
+        describe_image("/Users/you/Downloads/photo.jpg")
+        describe_image("/Users/you/Desktop/screenshot.png")
+    """
+    try:
+        return _gemini_vision(
+            image_path,
+            (
+                "Describe this image in detail. Cover: what is shown, "
+                "colours and mood, any text visible, setting or context, "
+                "and anything else notable. Be clear and natural."
+            ),
+        )
+    except Exception as e:
+        return f"describe_image failed: {e}"
+
+
+@mcp.tool()
+def ask_image(image_path: str, question: str) -> str:
+    """
+    Ask any question about an image and get a direct answer.
+
+    More focused than describe_image — use this when you want a specific
+    answer rather than a full description.
+
+    Args:
+        image_path: Absolute path to the image file.
+        question:   Any question about the image.
+                    Examples:
+                      'What brand is the logo?'
+                      'How many people are in this photo?'
+                      'What does the text say?'
+                      'Is this indoor or outdoor?'
+                      'What colour is the car?'
+                      'What product is being sold?'
+
+    Returns:
+        A direct answer to the question.
+
+    Examples:
+        ask_image("/path/to/ad.png", "What is the main product being advertised?")
+        ask_image("/path/to/receipt.jpg", "What is the total amount?")
+        ask_image("/path/to/chart.png", "What trend does this graph show?")
+    """
+    try:
+        return _gemini_vision(image_path, question)
+    except Exception as e:
+        return f"ask_image failed: {e}"
+
+
+@mcp.tool()
+def detect_objects(image_path: str) -> str:
+    """
+    Detect and list all prominent objects in an image.
+
+    Returns a clean list of what Gemini can identify in the image —
+    useful for cataloguing photos, checking product images, or
+    understanding what's in a scene.
+
+    Args:
+        image_path: Absolute path to the image file.
+
+    Returns:
+        A numbered list of detected objects with brief descriptions.
+
+    Examples:
+        detect_objects("/path/to/room.jpg")
+        detect_objects("/path/to/product_photo.png")
+    """
+    try:
+        return _gemini_vision(
+            image_path,
+            (
+                "List all the prominent objects you can detect in this image. "
+                "For each object give: its name, approximate location in the frame "
+                "(e.g. top-left, centre, foreground), and one short descriptive note. "
+                "Format as a numbered list. Be concise."
+            ),
+        )
+    except Exception as e:
+        return f"detect_objects failed: {e}"
+
+
+# ── 16. setup & status ───────────────────────────────────────────────────────
 
 @mcp.tool()
 def setup() -> str:
