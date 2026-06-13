@@ -12,8 +12,8 @@ Add to Claude Desktop config:
     {
       "mcpServers": {
         "tts": {
-          "command": "python",
-          "args": ["/path/to/mcp_server.py"]
+          "command": "/path/to/vox-mcp/.venv/bin/python",
+          "args": ["/path/to/vox-mcp/mcp_server.py"]
         }
       }
     }
