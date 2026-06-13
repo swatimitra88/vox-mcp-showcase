@@ -65,15 +65,44 @@ def load_config() -> dict:
     return cfg
 
 
+_SENSITIVE_KEYS = {"api_key", "google_api_key", "stability_api_key"}
+
+
 def save_config(cfg: dict) -> None:
     """
-    Persist the configuration dictionary to config.json.
+    Persist non-sensitive config fields to config.json.
 
-    Args:
-        cfg (dict): Full config object to write.
+    API keys are intentionally excluded — they live only in config.local.json
+    (git-ignored). This prevents real keys from leaking into the committed file
+    when any tool calls save_config(load_config()).
     """
+    base: dict = {}
+    if CONFIG_PATH.exists():
+        with open(CONFIG_PATH) as f:
+            try:
+                base = json.load(f)
+            except Exception:
+                pass
+    for k, v in cfg.items():
+        if k not in _SENSITIVE_KEYS:
+            base[k] = v
     with open(CONFIG_PATH, "w") as f:
-        json.dump(cfg, f, indent=2)
+        json.dump(base, f, indent=2)
+
+
+def _save_secret(key: str, value: str) -> None:
+    """Write a single sensitive key to config.local.json (git-ignored)."""
+    local_path = CONFIG_PATH.parent / "config.local.json"
+    local: dict = {}
+    if local_path.exists():
+        with open(local_path) as f:
+            try:
+                local = json.load(f)
+            except Exception:
+                pass
+    local[key] = value
+    with open(local_path, "w") as f:
+        json.dump(local, f, indent=2)
 
 
 def get_api_key() -> str:
@@ -113,6 +142,8 @@ def resolve_voice(name_or_id: str) -> tuple[str, str]:
     Returns:
         tuple[str, str]: (display_name, elevenlabs_voice_id)
     """
+    if not name_or_id:
+        name_or_id = "Rachel"
     cfg = load_config()
     voices = cfg.get("voices", {})
     for name, vid in voices.items():
@@ -438,6 +469,14 @@ def speak(
     cfg = load_config()
     voice_label, voice_id = resolve_voice(voice or cfg.get("default_voice", "Rachel"))
     model_id = MODELS.get(model, MODELS["multilingual"])
+    if stability is not None:
+        stability = max(0.0, min(1.0, stability))
+    if similarity_boost is not None:
+        similarity_boost = max(0.0, min(1.0, similarity_boost))
+    if style is not None:
+        style = max(0.0, min(1.0, style))
+    if speed is not None:
+        speed = max(0.7, min(1.3, speed))
     overrides = {k: v for k, v in dict(stability=stability, similarity_boost=similarity_boost,
                                         style=style, speed=speed).items() if v is not None}
     settings = _resolve_settings(preset or cfg.get("default_preset", "balanced"),
@@ -784,7 +823,7 @@ def generate_sound_effect(
     client = get_el_client()
     try:
         kwargs = dict(text=description, output_format="mp3_44100_128")
-        if duration_seconds:
+        if duration_seconds is not None:
             kwargs["duration_seconds"] = duration_seconds
         audio_gen = client.text_to_sound_effects.convert(**kwargs)
         audio_bytes = b"".join(audio_gen)
@@ -837,6 +876,8 @@ def speech_to_speech(
         speech_to_speech("/path/to/recording.mp3", voice="Adam")
         speech_to_speech("/path/to/podcast.mp3", voice="Rachel", mood="professional")
     """
+    if not Path(audio_path).expanduser().exists():
+        return f"File not found: {audio_path}"
     cfg = load_config()
     voice_label, voice_id = resolve_voice(voice or cfg.get("default_voice", "Rachel"))
     settings = _resolve_settings(preset, mood, {})
@@ -899,6 +940,8 @@ def transcribe(audio_path: str, language_code: str = None) -> str:
         transcribe("/path/to/meeting.mp3")
         transcribe("/path/to/podcast.mp3", language_code="en")
     """
+    if not Path(audio_path).expanduser().exists():
+        return f"File not found: {audio_path}"
     client = get_el_client()
     try:
         with open(audio_path, "rb") as f:
@@ -932,6 +975,8 @@ def isolate_voice(
         isolate_voice("/path/to/noisy_recording.mp3")
         isolate_voice("/path/to/podcast.mp3", filename="clean_podcast.mp3")
     """
+    if not Path(audio_path).expanduser().exists():
+        return f"File not found: {audio_path}"
     cfg = load_config()
     client = get_el_client()
     try:
@@ -1134,10 +1179,8 @@ def set_api_key(api_key: str) -> str:
     if not clean_key or clean_key == "YOUR_ELEVENLABS_API_KEY":
         return "That doesn't look like a real ElevenLabs API key. Paste your actual key from elevenlabs.io."
 
-    cfg = load_config()
-    previous_key = cfg.get("api_key")
-    cfg["api_key"] = clean_key
-    save_config(cfg)
+    previous_key = load_config().get("api_key")
+    _save_secret("api_key", clean_key)
 
     try:
         client = get_el_client()
@@ -1145,10 +1188,15 @@ def set_api_key(api_key: str) -> str:
         voice_count = len(getattr(resp, "voices", []) or [])
     except Exception as e:
         if previous_key is None:
-            cfg.pop("api_key", None)
+            local_path = CONFIG_PATH.parent / "config.local.json"
+            if local_path.exists():
+                with open(local_path) as f:
+                    local = json.load(f)
+                local.pop("api_key", None)
+                with open(local_path, "w") as f:
+                    json.dump(local, f, indent=2)
         else:
-            cfg["api_key"] = previous_key
-        save_config(cfg)
+            _save_secret("api_key", previous_key)
         return (
             "API key validation failed, so I didn't keep it.\n"
             f"Reason: {e}"
@@ -1360,6 +1408,9 @@ def generate_image(
     except ImportError:
         return "requests is not installed. Run: pip install requests"
 
+    if not prompt or not prompt.strip():
+        return "prompt cannot be empty."
+
     if aspect_ratio not in IMAGE_ASPECT_RATIOS:
         return (
             f"Invalid aspect_ratio '{aspect_ratio}'. "
@@ -1416,7 +1467,11 @@ def generate_image(
             continue
 
         idx = f"_{i}" if count > 1 else ""
-        fname = (filename or f"img{idx}_{slug}") + ".png" if not (filename or "").endswith(".png") else (filename or f"img{idx}_{slug}.png")
+        if filename:
+            base = filename[:-4] if filename.endswith(".png") else filename
+            fname = f"{base}{idx}.png"
+        else:
+            fname = f"img{idx}_{slug}.png"
         out_path = out_dir / fname
         out_path.write_bytes(resp.content)
         saved.append(str(out_path))
@@ -1466,9 +1521,7 @@ def set_google_api_key(api_key: str) -> str:
         model_count = len(models)
     except ImportError:
         # SDK not installed yet — save anyway, validate later
-        cfg = load_config()
-        cfg["google_api_key"] = clean_key
-        save_config(cfg)
+        _save_secret("google_api_key", clean_key)
         return (
             "Google API key saved.\n"
             "(Install google-genai to enable validation: pip install google-genai)"
@@ -1480,9 +1533,7 @@ def set_google_api_key(api_key: str) -> str:
             "Get a valid key at aistudio.google.com → Get API key."
         )
 
-    cfg = load_config()
-    cfg["google_api_key"] = clean_key
-    save_config(cfg)
+    _save_secret("google_api_key", clean_key)
     return (
         f"✅ Google API key saved and verified!\n"
         f"Found {model_count} model(s) available in your account.\n"
@@ -1526,9 +1577,7 @@ def set_stability_api_key(api_key: str) -> str:
     except Exception as e:
         return f"Could not reach Stability AI to validate key: {e}"
 
-    cfg = load_config()
-    cfg["stability_api_key"] = clean_key
-    save_config(cfg)
+    _save_secret("stability_api_key", clean_key)
     return (
         f"✅ Stability AI key saved and verified!\n"
         f"Account: {email}\n"
@@ -1716,6 +1765,9 @@ def create_video(
     if not image_paths:
         return "No images provided. Pass a list of image file paths."
 
+    if seconds_per_image < 0.5:
+        return "seconds_per_image must be at least 0.5."
+
     # Validate all images exist
     for p in image_paths:
         if not Path(p).exists():
@@ -1772,7 +1824,6 @@ def create_video(
                 filter_parts.append(
                     f"[{i}:v]scale=8000:-1,zoompan=z='min(zoom+0.0015,1.5)':d={int(seconds_per_image*30)}:s=1920x1080:fps=30[v{i}];"
                 )
-            concat_inputs = "".join(f"[v{i}]" for i in range(n if transition != "zoom" else len(image_paths)))
             filter_parts.append(f"{''.join(f'[v{i}]' for i in range(len(image_paths)))}concat=n={len(image_paths)}:v=1:a=0[vout]")
             filter_complex = "".join(filter_parts)
             video_args = inputs + [
@@ -1888,7 +1939,7 @@ def _load_image_for_gemini(image_path: str):
     """
     from google.genai import types as gtypes
 
-    path = Path(image_path).expanduser()
+    path = Path(image_path).expanduser().resolve()
     if not path.exists():
         raise FileNotFoundError(f"Image not found: {image_path}")
 
