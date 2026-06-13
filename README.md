@@ -363,18 +363,52 @@ You can edit this directly or use commands in Claude to update it.
 
 ## 📦 Requirements
 
-- Python 3.10+ (use `python3` on most systems)
-- [Claude Desktop](https://claude.ai/download)
-- [ElevenLabs account](https://elevenlabs.io) (free tier: 10,000 chars/month)
-- `pydub` + `ffmpeg` — optional, only needed for `speak_script` merging
+### System
+| Requirement | Version | Notes |
+|---|---|---|
+| **Python** | 3.10 or higher | Check with `python3 --version` |
+| **Claude Desktop** | Latest | [Download here](https://claude.ai/download) |
+| **macOS / Linux / Windows** | Any modern version | Windows paths handled automatically by `install.py` |
+
+### Python packages — installed automatically by `install.py`
+`install.py` creates a local `.venv` and installs all of these for you:
+
+| Package | Version | Used for |
+|---|---|---|
+| `mcp` | ≥ 1.0.0 | MCP protocol server (FastMCP) |
+| `elevenlabs` | ≥ 1.9.0 | TTS, STT, voice cloning, sound effects |
+| `google-genai` | ≥ 1.0.0 | Gemini vision — describe/ask/detect images |
+| `requests` | ≥ 2.31.0 | Stability AI image generation |
+| `pydub` | ≥ 0.25.1 | `speak_script` audio merging (optional feature) |
+
+You do **not** need to run `pip install` manually — `python3 install.py` handles everything.
+
+### External tools — install once manually
+| Tool | Required for | Install |
+|---|---|---|
+| **ffmpeg** | `create_video`, `speak_script` merge | `brew install ffmpeg` (Mac) · `apt install ffmpeg` (Linux) · [ffmpeg.org](https://ffmpeg.org/download.html) (Windows) |
 
 ```bash
 # macOS
 brew install ffmpeg
 
-# Ubuntu
-apt-get install ffmpeg
+# Ubuntu / Debian
+sudo apt install ffmpeg
+
+# Verify
+ffmpeg -version
 ```
+
+> **Note:** ffmpeg is only needed if you use `create_video` (video assembly) or `speak_script` with `merge=True`. All TTS, image generation, and image understanding features work without it.
+
+### API accounts — free tiers available
+| Service | Used for | Free tier | Get key |
+|---|---|---|---|
+| **ElevenLabs** | All voice tools (TTS, cloning, SFX, STT) | 10,000 chars/month | [elevenlabs.io](https://elevenlabs.io) → Profile → API Keys |
+| **Stability AI** | Image generation | 25 credits on sign-up (non-renewable) | [platform.stability.ai](https://platform.stability.ai) → API Keys |
+| **Google AI Studio** | Image understanding (Gemini vision) | Free, no billing required | [aistudio.google.com](https://aistudio.google.com) → Get API key |
+
+> API keys are stored in `config.local.json` (git-ignored, never committed). Set them after install by saying in Claude: `"set my ElevenLabs API key to sk-xxxx"`
 
 ---
 
