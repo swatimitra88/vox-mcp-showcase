@@ -33,6 +33,40 @@ Just talk to Claude normally:
 
 ---
 
+## 🎯 Use Cases
+
+### Voice & Audio
+- **Content creators / YouTubers** — narrate videos in your own cloned voice without recording sessions; scale faceless channel production with one consistent voice
+- **Podcasters** — fix recording mistakes by re-synthesizing just the bad line; multi-host dialogue with different voices via `speak_script`; clean noisy recordings with `isolate_voice`
+- **Game developers** — generate NPC dialogue at scale using `speak_batch` with a different voice and mood per character (villain, scared, dramatic all built in)
+- **Developers & product teams** — prototype in-app voice responses before hiring voice talent; generate synthetic speech datasets for ML training
+- **Global / corporate teams** — dub a single training video into 29+ languages instantly with consistent brand voice
+- **Accessibility** — read documents, dashboards, and UI elements aloud for users who need audio
+
+### Image Generation
+- **Marketers & brands** — product mockups and lifestyle shots without photoshoots; social content at scale (thumbnails 16:9, Stories 9:16, posts 1:1); logo concept variations (`count=4` gives 4 options in one call)
+- **Content creators** — YouTube thumbnails with cinematic style preset; book covers, Pinterest pins, blog headers
+- **Game developers** — character portrait concepts (anime, fantasy-art styles); environment and scene concept art (21:9 cinematic ratio)
+- **Developers** — UI mockup placeholder art; app store screenshots; test image datasets for ML
+
+### Image Understanding
+- **Anyone with screenshots** — extract text from receipts, invoices, scanned documents; read what a UI screenshot says
+- **Product teams** — identify brands, logos, and products in photos; count objects in scenes; verify AI-generated images match the intended prompt
+- **Data teams** — describe charts and visualisations, extract trends in plain language
+- **Accessibility** — auto-generate alt-text for images in bulk
+
+### Full Pipeline (most powerful)
+```
+generate_image  →  speak / generate_sound_effect  →  create_video
+   (frames)              (narration + audio)              (MP4)
+```
+- **Social media reels** — Instagram Reel or YouTube Short from a single text prompt, entirely inside Claude, in under 5 minutes
+- **Product showcases** — concept → frames → voiceover → polished video without opening editing software
+- **Real estate** — still photos → virtual property tour with Ken Burns zoom + narration
+- **Educators** — slideshow lecture: one image per concept, narration audio, assembled into video
+
+---
+
 ## 🚀 Quick Start
 
 ### 1. Clone
