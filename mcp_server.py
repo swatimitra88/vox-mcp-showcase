@@ -65,7 +65,7 @@ def load_config() -> dict:
     return cfg
 
 
-_SENSITIVE_KEYS = {"api_key", "google_api_key", "stability_api_key"}
+_SENSITIVE_KEYS = {"api_key", "google_api_key", "stability_api_key", "openai_api_key"}
 
 
 def save_config(cfg: dict) -> None:
@@ -1299,6 +1299,18 @@ STABILITY_STYLES = [
 # Stability AI aspect ratios
 IMAGE_ASPECT_RATIOS = ["1:1", "16:9", "9:16", "2:3", "3:2", "4:5", "5:4", "21:9", "9:21"]
 
+# OpenAI image generation sizes and quality per model
+OPENAI_SIZES = {
+    "gpt-image-1": ["1024x1024", "1536x1024", "1024x1536", "auto"],
+    "dall-e-3":    ["1024x1024", "1792x1024", "1024x1792"],
+    "dall-e-2":    ["256x256", "512x512", "1024x1024"],
+}
+OPENAI_QUALITY = {
+    "gpt-image-1": ["auto", "low", "medium", "high"],
+    "dall-e-3":    ["standard", "hd"],
+    "dall-e-2":    ["standard"],
+}
+
 # Google Imagen models (requires billing)
 GOOGLE_IMAGE_MODELS: dict[str, str] = {
     "quality": "imagen-4.0-generate-001",
@@ -1345,6 +1357,24 @@ def get_stability_api_key() -> str:
             "Stability AI API key not configured. "
             'Say: "set my Stability API key to sk-..." '
             "or get 25 free credits at platform.stability.ai."
+        )
+    return key
+
+
+def get_openai_api_key() -> str:
+    """
+    Retrieve the OpenAI API key from config.local.json or OPENAI_API_KEY env var.
+
+    Raises:
+        ValueError: If no key is found or the placeholder is still set.
+    """
+    cfg = load_config()
+    key = cfg.get("openai_api_key") or os.getenv("OPENAI_API_KEY", "")
+    if not key or key == "YOUR_OPENAI_API_KEY":
+        raise ValueError(
+            "OpenAI API key not configured. "
+            'Say: "set my OpenAI key to sk-..." '
+            "or get one at platform.openai.com → API keys."
         )
     return key
 
@@ -1583,6 +1613,203 @@ def set_stability_api_key(api_key: str) -> str:
         f"Account: {email}\n"
         f"Credits remaining: {credits}\n"
         "Try: generate_image('a golden retriever on a sunny beach')"
+    )
+
+
+@mcp.tool()
+def generate_image_openai(
+    prompt: str,
+    size: str = "1024x1024",
+    model: str = "gpt-image-1",
+    quality: str = "auto",
+    count: int = 1,
+    filename: str = None,
+    open_after: bool = True,
+) -> str:
+    """
+    Generate an image from a text prompt using OpenAI (gpt-image-1 or DALL-E 3).
+
+    Uses your OpenAI Playground / API key. Billed per image — no free tier.
+    Pricing: ~$0.02–$0.19/image depending on model and quality.
+
+    gpt-image-1 is the newest model — best for detailed prompts, realistic
+    scenes, and images that contain text. DALL-E 3 is the previous generation.
+
+    Args:
+        prompt:   Describe what you want to see. Be detailed and specific.
+                    'A photorealistic portrait of a 19th century British explorer'
+                    'Minimalist logo for a coffee brand on a white background'
+                    'Dashboard UI screenshot, dark mode, modern SaaS app'
+        size:     Image dimensions —
+                    For gpt-image-1:
+                      '1024x1024'  square (default)
+                      '1536x1024'  landscape (16:9 equivalent)
+                      '1024x1536'  portrait (9:16 equivalent)
+                      'auto'       model picks best size for the prompt
+                    For dall-e-3:
+                      '1024x1024'  square
+                      '1792x1024'  landscape wide
+                      '1024x1792'  portrait tall
+                    For dall-e-2:
+                      '256x256' / '512x512' / '1024x1024'
+        model:    'gpt-image-1'  — newest, best quality (default)
+                  'dall-e-3'     — previous generation, good quality
+                  'dall-e-2'     — legacy, faster and cheaper
+        quality:  For gpt-image-1: 'auto' (default) | 'low' | 'medium' | 'high'
+                  For dall-e-3:    'standard' | 'hd'
+        count:    Number of images (1–10 for gpt-image-1; 1 only for dall-e-3).
+        filename: Output filename (e.g. 'logo.png'). Auto-named if not set.
+        open_after: Open the image after saving. Default True.
+
+    Examples:
+        generate_image_openai("A serene mountain lake at dawn")
+        generate_image_openai("Product mockup, white mug on wooden table", size="1536x1024")
+        generate_image_openai("Vintage travel poster of Tokyo", model="dall-e-3", quality="hd")
+        generate_image_openai("Logo variants for a tech startup", count=4)
+    """
+    import base64
+
+    try:
+        import requests as http
+    except ImportError:
+        return "requests is not installed. Run: pip install requests"
+
+    if not prompt or not prompt.strip():
+        return "prompt cannot be empty."
+
+    valid_sizes = OPENAI_SIZES.get(model)
+    if valid_sizes is None:
+        return f"Unknown model '{model}'. Choose from: {', '.join(OPENAI_SIZES)}"
+    if size not in valid_sizes:
+        return f"Invalid size '{size}' for {model}. Choose from: {', '.join(valid_sizes)}"
+
+    valid_quality = OPENAI_QUALITY.get(model, ["standard"])
+    if quality not in valid_quality:
+        return f"Invalid quality '{quality}' for {model}. Choose from: {', '.join(valid_quality)}"
+
+    if model == "dall-e-3":
+        count = 1
+    else:
+        count = max(1, min(10, count))
+
+    try:
+        api_key = get_openai_api_key()
+    except ValueError as e:
+        return str(e)
+
+    out_dir = get_output_dir()
+    slug = "".join(
+        c for c in prompt.strip()[:40].replace(" ", "_").lower()
+        if c.isalnum() or c == "_"
+    )
+
+    payload: dict = {
+        "model": model,
+        "prompt": prompt,
+        "n": count,
+        "size": size,
+        "response_format": "b64_json",
+    }
+    if model != "dall-e-2":
+        payload["quality"] = quality
+
+    try:
+        resp = http.post(
+            "https://api.openai.com/v1/images/generations",
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json",
+            },
+            json=payload,
+            timeout=120,
+        )
+    except Exception as e:
+        return f"Request failed: {e}"
+
+    if resp.status_code != 200:
+        try:
+            err = resp.json().get("error", {}).get("message", resp.text[:300])
+        except Exception:
+            err = resp.text[:300]
+        return f"OpenAI API error ({resp.status_code}): {err}"
+
+    data = resp.json().get("data", [])
+    saved = []
+    for i, item in enumerate(data, start=1):
+        idx = f"_{i}" if count > 1 else ""
+        if filename:
+            base = filename[:-4] if filename.endswith(".png") else filename
+            fname = f"{base}{idx}.png"
+        else:
+            fname = f"oai{idx}_{slug}.png"
+        out_path = out_dir / fname
+        out_path.write_bytes(base64.b64decode(item["b64_json"]))
+        saved.append(str(out_path))
+
+        if open_after:
+            try:
+                if sys.platform == "darwin":
+                    subprocess.Popen(["open", str(out_path)])
+                elif sys.platform == "win32":
+                    os.startfile(str(out_path))
+                else:
+                    subprocess.Popen(["xdg-open", str(out_path)])
+            except Exception:
+                pass
+
+    result = f"Generated {len(saved)}/{count} image(s):\n"
+    result += "\n".join(f"  {p}" for p in saved)
+    result += f"\n\nPrompt:  {prompt}"
+    result += f"\nModel:   {model}"
+    result += f"\nSize:    {size}"
+    result += f"\nQuality: {quality}"
+    return result
+
+
+@mcp.tool()
+def set_openai_api_key(api_key: str) -> str:
+    """
+    Save and validate your OpenAI API key for image generation.
+
+    Works with keys from platform.openai.com or the OpenAI Playground.
+    The key is validated live (lists available models) before being saved.
+
+    Args:
+        api_key: OpenAI API key (starts with 'sk-...').
+    """
+    try:
+        import requests as http
+    except ImportError:
+        return "requests is not installed."
+
+    clean_key = api_key.strip()
+    if not clean_key or not clean_key.startswith("sk-"):
+        return "That doesn't look like a valid OpenAI key (should start with 'sk-'). Get one at platform.openai.com → API keys."
+
+    try:
+        resp = http.get(
+            "https://api.openai.com/v1/models",
+            headers={"Authorization": f"Bearer {clean_key}"},
+            timeout=10,
+        )
+        if resp.status_code == 200:
+            model_count = len(resp.json().get("data", []))
+        elif resp.status_code == 401:
+            return "OpenAI key is invalid or expired — not saving it.\nGet a valid key at platform.openai.com → API keys."
+        else:
+            return (
+                f"OpenAI key validation returned {resp.status_code} — not saving it.\n"
+                f"Details: {resp.text[:200]}"
+            )
+    except Exception as e:
+        return f"Could not reach OpenAI to validate key: {e}"
+
+    _save_secret("openai_api_key", clean_key)
+    return (
+        f"✅ OpenAI key saved and verified!\n"
+        f"Found {model_count} model(s) available.\n"
+        "Try: generate_image_openai('a golden retriever on a sunny beach')\n"
+        "Note: OpenAI image generation is pay-per-use (~$0.02–$0.19/image)."
     )
 
 
@@ -2169,27 +2396,34 @@ def status() -> str:
         Current configuration summary.
     """
     cfg = load_config()
-    api_key  = cfg.get("api_key", "")
-    key_set  = bool(api_key) and api_key != "YOUR_ELEVENLABS_API_KEY"
-    voices   = cfg.get("voices", {})
-    out_dir  = Path(cfg.get("output_dir", "~/Downloads/tts_output")).expanduser()
+    api_key   = cfg.get("api_key", "")
+    stab_key  = cfg.get("stability_api_key", "")
+    oai_key   = cfg.get("openai_api_key", "")
+    key_set   = bool(api_key)  and api_key  != "YOUR_ELEVENLABS_API_KEY"
+    stab_set  = bool(stab_key) and stab_key != "YOUR_STABILITY_API_KEY"
+    oai_set   = bool(oai_key)  and oai_key  != "YOUR_OPENAI_API_KEY"
+    voices    = cfg.get("voices", {})
+    out_dir   = Path(cfg.get("output_dir", "~/Downloads/tts_output")).expanduser()
 
     lines = [
-        "─── TTS Status ──────────────────────────────",
-        f"  API Key:       {'✅ Set' if key_set else '❌ Missing — run: set_api_key(\"sk-...\")'}",
-        f"  Default Voice: {cfg.get('default_voice', 'Rachel')}",
-        f"  Default Mood:  {cfg.get('default_mood') or 'None'}",
-        f"  Default Preset:{cfg.get('default_preset', 'balanced')}",
-        f"  Auto-play:     {cfg.get('auto_play', True)}",
-        f"  Output Folder: {out_dir}",
-        f"  Saved Voices:  {len(voices)} ({', '.join(list(voices.keys())[:5])}{'...' if len(voices) > 5 else ''})",
-        "─────────────────────────────────────────────",
+        "─── vox-mcp Status ──────────────────────────────────────",
+        f"  ElevenLabs key:   {'✅ Set (voice tools ready)' if key_set else '❌ Missing — say: set my ElevenLabs key to sk-...'}",
+        f"  Stability AI key: {'✅ Set (generate_image ready)' if stab_set else '❌ Missing — say: set my Stability AI key to sk-...'}",
+        f"  OpenAI key:       {'✅ Set (generate_image_openai ready)' if oai_set else '❌ Missing — say: set my OpenAI key to sk-...'}",
+        f"  Default Voice:    {cfg.get('default_voice', 'Rachel')}",
+        f"  Default Mood:     {cfg.get('default_mood') or 'None'}",
+        f"  Default Preset:   {cfg.get('default_preset', 'balanced')}",
+        f"  Auto-play:        {cfg.get('auto_play', True)}",
+        f"  Output Folder:    {out_dir}",
+        f"  Saved Voices:     {len(voices)} ({', '.join(list(voices.keys())[:5])}{'...' if len(voices) > 5 else ''})",
+        "──────────────────────────────────────────────────────────",
     ]
-    if not key_set:
-        lines.append("  ⚠️  No API key — get one free at elevenlabs.io")
-        lines.append('  Run: set_api_key("your-key-here")')
-    else:
-        lines.append("  ✅ Ready! Try: speak('Hello world!')")
+    if key_set:
+        lines.append("  ✅ Voice ready! Try: speak('Hello world!')")
+    if stab_set:
+        lines.append("  ✅ Image ready! Try: generate_image('a golden retriever on a sunny beach')")
+    if oai_set:
+        lines.append("  ✅ OpenAI ready! Try: generate_image_openai('a golden retriever on a sunny beach')")
     return "\n".join(lines)
 
 
