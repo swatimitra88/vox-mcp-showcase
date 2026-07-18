@@ -2148,6 +2148,214 @@ def generate_images_batch(
 
 
 @mcp.tool()
+def generate_video_hf(
+    prompt: str,
+    filename: str = None,
+    model: str = "THUDM/CogVideoX-5b",
+    open_after: bool = True,
+) -> str:
+    """
+    Generate a short video clip from text using HuggingFace — free.
+
+    Uses CogVideoX-5B by default — generates ~6 second clips.
+    Requires the same HuggingFace API token used for image generation.
+
+    Note: Video generation takes 1–3 minutes per clip.
+
+    Args:
+        prompt:     Describe what you want in the video.
+                      'Aerial view of the Amazon rainforest, birds flying'
+                      'Time lapse of clouds rolling over mountains, cinematic'
+                      'Ocean waves crashing on rocky cliffs at sunset'
+        filename:   Output filename without extension. Auto-generated if omitted.
+        model:      HuggingFace model ID. Default: CogVideoX-5B.
+        open_after: Open the video after saving. Default True.
+
+    Examples:
+        generate_video_hf("A lone wolf running through a snowy forest, cinematic")
+        generate_video_hf("Cherry blossoms falling in slow motion", filename="sakura")
+    """
+    try:
+        import requests as http
+    except ImportError:
+        return "requests is not installed. Run: pip install requests"
+
+    if not prompt or not prompt.strip():
+        return "prompt cannot be empty."
+
+    try:
+        api_key = get_huggingface_api_key()
+    except ValueError as e:
+        return str(e)
+
+    url = f"https://router.huggingface.co/hf-inference/models/{model}"
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+        "X-Wait-For-Model": "true",
+    }
+    payload = {"inputs": prompt}
+
+    out_dir = get_output_dir()
+    slug = "".join(
+        c for c in prompt.strip()[:40].replace(" ", "_").lower()
+        if c.isalnum() or c == "_"
+    )
+
+    try:
+        resp = http.post(url, headers=headers, json=payload, timeout=300)
+    except Exception as e:
+        return f"Request failed: {e}"
+
+    if resp.status_code != 200:
+        try:
+            detail = resp.json()
+        except Exception:
+            detail = resp.text[:300]
+        return f"FAILED ({resp.status_code}): {detail}"
+
+    fname = (filename.rstrip(".mp4") if filename else f"hf_{slug}") + ".mp4"
+    out_path = out_dir / fname
+    out_path.write_bytes(resp.content)
+
+    if open_after:
+        try:
+            if sys.platform == "darwin":
+                subprocess.Popen(["open", str(out_path)])
+            elif sys.platform == "win32":
+                os.startfile(str(out_path))
+            else:
+                subprocess.Popen(["xdg-open", str(out_path)])
+        except Exception:
+            pass
+
+    model_short = model.split("/")[-1]
+    return (
+        f"Generated video (HuggingFace — free):\n"
+        f"  {out_path}\n\n"
+        f"Prompt: {prompt}\n"
+        f"Model:  {model_short}"
+    )
+
+
+@mcp.tool()
+def generate_videos_batch(
+    items: list,
+    model: str = "THUDM/CogVideoX-5b",
+    open_after: bool = True,
+) -> str:
+    """
+    Generate multiple video clips in parallel from different prompts — free.
+
+    All clips are generated simultaneously using threads, so 5 videos
+    take roughly the same time as 1. Each item is a dict with a prompt
+    and an optional filename.
+
+    Note: Each clip takes 1–3 minutes; parallel cuts total wait to ~1 clip.
+
+    Args:
+        items:      List of dicts, e.g.:
+                      [
+                        {"prompt": "Ocean waves at sunset", "filename": "ocean"},
+                        {"prompt": "Mountain time lapse, cinematic", "filename": "mountains"},
+                        {"prompt": "Fireworks over a city skyline"}
+                      ]
+        model:      HuggingFace model ID. Default: CogVideoX-5B.
+        open_after: Open each video after saving. Default True.
+
+    Examples:
+        generate_videos_batch([
+            {"prompt": "Aerial drone over Sahara dunes, golden hour", "filename": "sahara"},
+            {"prompt": "Northern lights dancing over snowy forest", "filename": "aurora"},
+            {"prompt": "Slow motion rain on a city street at night", "filename": "rain"},
+        ])
+    """
+    try:
+        import requests as http
+    except ImportError:
+        return "requests is not installed. Run: pip install requests"
+
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+
+    if not items:
+        return "items list cannot be empty."
+
+    try:
+        api_key = get_huggingface_api_key()
+    except ValueError as e:
+        return str(e)
+
+    url = f"https://router.huggingface.co/hf-inference/models/{model}"
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+        "X-Wait-For-Model": "true",
+    }
+    out_dir = get_output_dir()
+    model_short = model.split("/")[-1]
+
+    def _generate_one(idx, item):
+        prompt = item.get("prompt", "").strip()
+        if not prompt:
+            return idx, None, "SKIPPED: empty prompt"
+
+        payload = {"inputs": prompt}
+        try:
+            resp = http.post(url, headers=headers, json=payload, timeout=300)
+        except Exception as e:
+            return idx, None, f"FAILED: {e}"
+
+        if resp.status_code != 200:
+            try:
+                detail = resp.json()
+            except Exception:
+                detail = resp.text[:200]
+            return idx, None, f"FAILED ({resp.status_code}): {detail}"
+
+        fname_base = item.get("filename") or "".join(
+            c for c in prompt[:40].replace(" ", "_").lower()
+            if c.isalnum() or c == "_"
+        )
+        fname_base = fname_base.rstrip(".mp4")
+        out_path = out_dir / f"{fname_base}.mp4"
+        out_path.write_bytes(resp.content)
+
+        if open_after:
+            try:
+                if sys.platform == "darwin":
+                    subprocess.Popen(["open", str(out_path)])
+                elif sys.platform == "win32":
+                    os.startfile(str(out_path))
+                else:
+                    subprocess.Popen(["xdg-open", str(out_path)])
+            except Exception:
+                pass
+
+        return idx, str(out_path), prompt
+
+    results = [None] * len(items)
+    with ThreadPoolExecutor(max_workers=min(len(items), 5)) as pool:
+        futures = {pool.submit(_generate_one, i, item): i for i, item in enumerate(items)}
+        for future in as_completed(futures):
+            idx, path, detail = future.result()
+            results[idx] = (path, detail)
+
+    lines = []
+    successes = 0
+    for i, (path, detail) in enumerate(results):
+        if path:
+            lines.append(f"  [{i+1:02d}] {path}")
+            successes += 1
+        else:
+            lines.append(f"  [{i+1:02d}] {detail}")
+
+    out = f"Generated {successes}/{len(items)} video(s) in parallel (HuggingFace — free):\n"
+    out += "\n".join(lines)
+    out += f"\n\nModel: {model_short}"
+    return out
+
+
+@mcp.tool()
 def set_huggingface_api_key(api_key: str) -> str:
     """
     Save your Hugging Face API token for free image generation.
