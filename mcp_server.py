@@ -65,7 +65,7 @@ def load_config() -> dict:
     return cfg
 
 
-_SENSITIVE_KEYS = {"api_key", "google_api_key", "stability_api_key", "openai_api_key"}
+_SENSITIVE_KEYS = {"api_key", "google_api_key", "stability_api_key", "openai_api_key", "huggingface_api_key"}
 
 
 def save_config(cfg: dict) -> None:
@@ -1361,6 +1361,18 @@ def get_stability_api_key() -> str:
     return key
 
 
+def get_huggingface_api_key() -> str:
+    cfg = load_config()
+    key = cfg.get("huggingface_api_key") or os.getenv("HUGGINGFACE_API_KEY", "")
+    if not key or key == "YOUR_HUGGINGFACE_API_KEY":
+        raise ValueError(
+            "Hugging Face API key not configured. "
+            "Get a free token at huggingface.co → Settings → Access Tokens, "
+            "then add it to config.local.json as 'huggingface_api_key'."
+        )
+    return key
+
+
 def get_openai_api_key() -> str:
     """
     Retrieve the OpenAI API key from config.local.json or OPENAI_API_KEY env var.
@@ -1885,6 +1897,173 @@ def generate_image_google(
     result += f"\nModel:  gemini-2.5-flash-image"
     result += f"\nFree:   500 images/day via AI Studio key"
     return result
+
+
+@mcp.tool()
+def generate_image_hf(
+    prompt: str,
+    count: int = 1,
+    width: int = 1024,
+    height: int = 1024,
+    model: str = "black-forest-labs/FLUX.1-schnell",
+    filename: str = None,
+    open_after: bool = True,
+) -> str:
+    """
+    Generate one or more images using Hugging Face Inference API — free.
+
+    Uses FLUX.1-schnell by default — one of the best open-source image
+    generation models, fast and high quality. Requires a free Hugging Face
+    account and API token (huggingface.co → Settings → Access Tokens).
+
+    Free tier: rate-limited but no credits, no billing required.
+
+    Args:
+        prompt:   Describe what you want to see.
+                    'A golden retriever on a sunny beach, photorealistic'
+                    'Machu Picchu at dawn, misty mountains, cinematic'
+                    'Minimalist logo for a coffee brand, flat design'
+        count:    Number of images to generate (default 1, max 10).
+        width:    Image width in pixels (default 1024). Use 1360 for 16:9.
+        height:   Image height in pixels (default 1024). Use 768 for 16:9.
+        model:    Hugging Face model ID. Default: FLUX.1-schnell (fast, free).
+                  Other options: 'black-forest-labs/FLUX.1-dev' (higher quality,
+                  slower), 'stabilityai/stable-diffusion-xl-base-1.0'
+        filename: Base output filename. Numbered when count > 1.
+        open_after: Open each image after saving. Default True.
+
+    Common sizes:
+        1024×1024  square (default)
+        1360×768   landscape 16:9
+        768×1360   portrait 9:16
+        1216×832   landscape 3:2
+
+    Examples:
+        generate_image_hf("The Taj Mahal at sunrise, ultra-realistic")
+        generate_image_hf("Logo concept for a tea brand", count=4)
+        generate_image_hf("Cinematic mountain vista", width=1360, height=768)
+    """
+    try:
+        import requests as http
+    except ImportError:
+        return "requests is not installed. Run: pip install requests"
+
+    if not prompt or not prompt.strip():
+        return "prompt cannot be empty."
+
+    count = max(1, min(10, count))
+
+    try:
+        api_key = get_huggingface_api_key()
+    except ValueError as e:
+        return str(e)
+
+    url = f"https://api-inference.huggingface.co/models/{model}"
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+        "X-Wait-For-Model": "true",
+    }
+
+    out_dir = get_output_dir()
+    slug = "".join(
+        c for c in prompt.strip()[:40].replace(" ", "_").lower()
+        if c.isalnum() or c == "_"
+    )
+
+    saved = []
+    for i in range(1, count + 1):
+        payload = {
+            "inputs": prompt,
+            "parameters": {"width": width, "height": height},
+        }
+        try:
+            resp = http.post(url, headers=headers, json=payload, timeout=120)
+        except Exception as e:
+            saved.append(f"  [{i:02d}] FAILED: {e}")
+            continue
+
+        if resp.status_code != 200:
+            try:
+                detail = resp.json()
+            except Exception:
+                detail = resp.text[:300]
+            saved.append(f"  [{i:02d}] FAILED ({resp.status_code}): {detail}")
+            continue
+
+        idx = f"_{i:02d}" if count > 1 else ""
+        if filename:
+            base = filename[:-4] if filename.endswith(".png") else filename
+            fname = f"{base}{idx}.png"
+        else:
+            fname = f"hf{idx}_{slug}.png"
+        out_path = out_dir / fname
+        out_path.write_bytes(resp.content)
+        saved.append(f"  [{i:02d}] {out_path}")
+
+        if open_after:
+            try:
+                if sys.platform == "darwin":
+                    subprocess.Popen(["open", str(out_path)])
+                elif sys.platform == "win32":
+                    os.startfile(str(out_path))
+                else:
+                    subprocess.Popen(["xdg-open", str(out_path)])
+            except Exception:
+                pass
+
+    successes = sum(1 for s in saved if "FAILED" not in s)
+    model_short = model.split("/")[-1]
+    result = f"Generated {successes}/{count} image(s) (HuggingFace — free):\n"
+    result += "\n".join(saved)
+    result += f"\n\nPrompt: {prompt}"
+    result += f"\nModel:  {model_short}"
+    result += f"\nSize:   {width}×{height}"
+    return result
+
+
+@mcp.tool()
+def set_huggingface_api_key(api_key: str) -> str:
+    """
+    Save your Hugging Face API token for free image generation.
+
+    Get a free token at huggingface.co → Settings → Access Tokens.
+    Select the 'Inference' preset when creating the token.
+
+    Args:
+        api_key: Hugging Face token (starts with 'hf_...').
+    """
+    try:
+        import requests as http
+    except ImportError:
+        return "requests is not installed."
+
+    clean_key = api_key.strip()
+    if not clean_key or not clean_key.startswith("hf_"):
+        return "That doesn't look like a valid Hugging Face token (should start with 'hf_'). Get one at huggingface.co → Settings → Access Tokens."
+
+    try:
+        resp = http.get(
+            "https://huggingface.co/api/whoami",
+            headers={"Authorization": f"Bearer {clean_key}"},
+            timeout=10,
+        )
+        if resp.status_code == 200:
+            username = resp.json().get("name", "unknown")
+        elif resp.status_code == 401:
+            return "Token is invalid or expired — not saving it.\nGet a valid token at huggingface.co → Settings → Access Tokens."
+        else:
+            return f"Validation returned {resp.status_code} — not saving it."
+    except Exception as e:
+        return f"Could not reach Hugging Face to validate token: {e}"
+
+    _save_secret("huggingface_api_key", clean_key)
+    return (
+        f"Hugging Face token saved and verified!\n"
+        f"Account: {username}\n"
+        "Try: generate_image_hf('a golden retriever on a sunny beach')\n"
+        "Default model: FLUX.1-schnell (fast, high quality, free)"
+    )
 
 
 @mcp.tool()
@@ -2521,35 +2700,40 @@ def status() -> str:
     stab_key  = cfg.get("stability_api_key", "")
     goog_key  = cfg.get("google_api_key", "")
     oai_key   = cfg.get("openai_api_key", "")
+    hf_key    = cfg.get("huggingface_api_key", "")
     key_set   = bool(api_key)  and api_key  != "YOUR_ELEVENLABS_API_KEY"
     stab_set  = bool(stab_key) and stab_key != "YOUR_STABILITY_API_KEY"
     goog_set  = bool(goog_key) and goog_key != "YOUR_GOOGLE_API_KEY"
     oai_set   = bool(oai_key)  and oai_key  != "YOUR_OPENAI_API_KEY"
+    hf_set    = bool(hf_key)   and hf_key   != "YOUR_HUGGINGFACE_API_KEY"
     voices    = cfg.get("voices", {})
     out_dir   = Path(cfg.get("output_dir", "~/Downloads/tts_output")).expanduser()
 
     lines = [
         "─── vox-mcp Status ──────────────────────────────────────",
-        f"  ElevenLabs key:   {'✅ Set (voice tools ready)' if key_set else '❌ Missing — say: set my ElevenLabs key to sk-...'}",
-        f"  Stability AI key: {'✅ Set (generate_image ready)' if stab_set else '❌ Missing — say: set my Stability AI key to sk-...'}",
-        f"  OpenAI key:       {'✅ Set (generate_image_openai ready)' if oai_set else '❌ Missing — say: set my OpenAI key to sk-...'}",
-        f"  Google API key:   {'✅ Set (generate_image_google + vision tools ready)' if goog_set else '❌ Missing — say: set my Google API key to AIza...'}",
-        f"  Default Voice:    {cfg.get('default_voice', 'Rachel')}",
-        f"  Default Mood:     {cfg.get('default_mood') or 'None'}",
-        f"  Default Preset:   {cfg.get('default_preset', 'balanced')}",
-        f"  Auto-play:        {cfg.get('auto_play', True)}",
-        f"  Output Folder:    {out_dir}",
-        f"  Saved Voices:     {len(voices)} ({', '.join(list(voices.keys())[:5])}{'...' if len(voices) > 5 else ''})",
+        f"  ElevenLabs key:    {'✅ Set (voice tools ready)' if key_set else '❌ Missing — say: set my ElevenLabs key to sk-...'}",
+        f"  HuggingFace token: {'✅ Set (generate_image_hf ready — FREE)' if hf_set else '❌ Missing — huggingface.co → Settings → Access Tokens'}",
+        f"  Google API key:    {'✅ Set (generate_image_google + vision tools ready)' if goog_set else '❌ Missing — aistudio.google.com'}",
+        f"  Stability AI key:  {'✅ Set (generate_image ready)' if stab_set else '❌ Missing — platform.stability.ai'}",
+        f"  OpenAI key:        {'✅ Set (generate_image_openai ready)' if oai_set else '❌ Missing — platform.openai.com'}",
+        f"  Default Voice:     {cfg.get('default_voice', 'Rachel')}",
+        f"  Default Mood:      {cfg.get('default_mood') or 'None'}",
+        f"  Default Preset:    {cfg.get('default_preset', 'balanced')}",
+        f"  Auto-play:         {cfg.get('auto_play', True)}",
+        f"  Output Folder:     {out_dir}",
+        f"  Saved Voices:      {len(voices)} ({', '.join(list(voices.keys())[:5])}{'...' if len(voices) > 5 else ''})",
         "──────────────────────────────────────────────────────────",
     ]
     if key_set:
         lines.append("  ✅ Voice ready! Try: speak('Hello world!')")
+    if hf_set:
+        lines.append("  ✅ HuggingFace ready! Try: generate_image_hf('a golden retriever')  [FREE]")
+    if goog_set:
+        lines.append("  ✅ Google ready! Try: generate_image_google('a golden retriever')")
     if stab_set:
         lines.append("  ✅ Image ready! Try: generate_image('a golden retriever on a sunny beach')")
     if oai_set:
         lines.append("  ✅ OpenAI ready! Try: generate_image_openai('a golden retriever on a sunny beach')")
-    if goog_set:
-        lines.append("  ✅ Google ready! Try: generate_image_google('a golden retriever on a sunny beach')  [FREE]")
     return "\n".join(lines)
 
 
