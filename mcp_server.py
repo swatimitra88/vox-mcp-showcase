@@ -1708,10 +1708,12 @@ def generate_image_openai(
         "prompt": prompt,
         "n": count,
         "size": size,
-        "response_format": "b64_json",
     }
     if model != "dall-e-2":
         payload["quality"] = quality
+    # gpt-image-1 always returns b64_json and does not accept response_format
+    if model != "gpt-image-1":
+        payload["response_format"] = "b64_json"
 
     try:
         resp = http.post(
