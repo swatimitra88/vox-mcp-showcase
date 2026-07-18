@@ -1780,7 +1780,7 @@ def generate_image_google(
     """
     Generate one or more images from a text prompt using Google Gemini — completely free.
 
-    Uses gemini-2.0-flash-exp-image-generation with your AI Studio key.
+    Uses gemini-2.5-flash-image with your AI Studio key.
     Free tier: 500 images/day, no billing required. The same google_api_key
     used for describe_image and ask_image works here — no new key needed.
 
@@ -1837,7 +1837,7 @@ def generate_image_google(
     for i in range(1, count + 1):
         try:
             response = client.models.generate_content(
-                model="gemini-2.0-flash-exp-image-generation",
+                model="gemini-2.5-flash-image",
                 contents=prompt,
                 config=gtypes.GenerateContentConfig(
                     response_modalities=["TEXT", "IMAGE"]
@@ -1882,7 +1882,7 @@ def generate_image_google(
     result = f"Generated {successes}/{count} image(s) (Gemini — free):\n"
     result += "\n".join(saved)
     result += f"\n\nPrompt: {prompt}"
-    result += f"\nModel:  gemini-2.0-flash-exp-image-generation"
+    result += f"\nModel:  gemini-2.5-flash-image"
     result += f"\nFree:   500 images/day via AI Studio key"
     return result
 
