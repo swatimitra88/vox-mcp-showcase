@@ -1905,7 +1905,7 @@ def generate_image_hf(
     count: int = 1,
     width: int = 1024,
     height: int = 1024,
-    model: str = "black-forest-labs/FLUX.1-schnell",
+    model: str = "stabilityai/stable-diffusion-3-medium-diffusers",
     filename: str = None,
     open_after: bool = True,
 ) -> str:
@@ -1958,7 +1958,7 @@ def generate_image_hf(
     except ValueError as e:
         return str(e)
 
-    url = f"https://api-inference.huggingface.co/models/{model}"
+    url = f"https://router.huggingface.co/hf-inference/models/{model}"
     headers = {
         "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
