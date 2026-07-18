@@ -1773,11 +1773,12 @@ def generate_image_openai(
 @mcp.tool()
 def generate_image_google(
     prompt: str,
+    count: int = 1,
     filename: str = None,
     open_after: bool = True,
 ) -> str:
     """
-    Generate an image from a text prompt using Google Gemini — completely free.
+    Generate one or more images from a text prompt using Google Gemini — completely free.
 
     Uses gemini-2.0-flash-exp-image-generation with your AI Studio key.
     Free tier: 500 images/day, no billing required. The same google_api_key
@@ -1797,13 +1798,17 @@ def generate_image_google(
                       'Oil painting of a rainy Mumbai street at night, Romantic era'
                       'Minimalist logo for a coffee brand, flat design, pastel colours'
                       'Futuristic city skyline at dusk, neon lights, cinematic'
-        filename:   Output filename (e.g. 'concept.png'). Auto-named if not set.
-        open_after: Open the image after saving. Default True.
+        count:      Number of images to generate (default 1, max 20).
+                    Each is a separate API call — all free.
+        filename:   Base filename (e.g. 'concept.png'). Numbered automatically
+                    when count > 1: concept_01.png, concept_02.png, etc.
+                    Auto-named from prompt if not set.
+        open_after: Open each image after saving. Default True.
 
     Examples:
-        generate_image_google("A serene mountain lake at dawn, misty atmosphere")
-        generate_image_google("Vintage travel poster of Tokyo, retro illustration style")
-        generate_image_google("Portrait of a Bengal tiger, dramatic lighting, wildlife photo")
+        generate_image_google("A serene mountain lake at dawn")
+        generate_image_google("Logo concept for a coffee brand", count=4)
+        generate_image_google("Portrait of a Bengal tiger", count=10, filename="tiger.png")
     """
     try:
         from google import genai
@@ -1814,62 +1819,71 @@ def generate_image_google(
     if not prompt or not prompt.strip():
         return "prompt cannot be empty."
 
+    count = max(1, min(20, count))
+
     try:
         api_key = get_google_api_key()
     except ValueError as e:
         return str(e)
 
-    try:
-        client = genai.Client(api_key=api_key)
-        response = client.models.generate_content(
-            model="gemini-2.0-flash-exp-image-generation",
-            contents=prompt,
-            config=gtypes.GenerateContentConfig(
-                response_modalities=["TEXT", "IMAGE"]
-            ),
-        )
-    except Exception as e:
-        return f"Google image generation failed: {e}"
-
-    img_bytes = None
-    text_note = ""
-    for part in response.candidates[0].content.parts:
-        if hasattr(part, "inline_data") and part.inline_data is not None:
-            img_bytes = part.inline_data.data
-        elif hasattr(part, "text") and part.text:
-            text_note = part.text.strip()
-
-    if img_bytes is None:
-        return f"No image returned. Model response: {text_note or '(none)'}"
-
+    client = genai.Client(api_key=api_key)
     out_dir = get_output_dir()
     slug = "".join(
         c for c in prompt.strip()[:40].replace(" ", "_").lower()
         if c.isalnum() or c == "_"
     )
-    fname = filename if filename else f"gemini_{slug}.png"
-    if not fname.endswith(".png"):
-        fname += ".png"
-    out_path = out_dir / fname
-    out_path.write_bytes(img_bytes)
 
-    if open_after:
+    saved = []
+    for i in range(1, count + 1):
         try:
-            if sys.platform == "darwin":
-                subprocess.Popen(["open", str(out_path)])
-            elif sys.platform == "win32":
-                os.startfile(str(out_path))
-            else:
-                subprocess.Popen(["xdg-open", str(out_path)])
-        except Exception:
-            pass
+            response = client.models.generate_content(
+                model="gemini-2.0-flash-exp-image-generation",
+                contents=prompt,
+                config=gtypes.GenerateContentConfig(
+                    response_modalities=["TEXT", "IMAGE"]
+                ),
+            )
+        except Exception as e:
+            saved.append(f"  [{i:02d}] FAILED: {e}")
+            continue
 
-    result = f"Generated image (Gemini — free):\n  {out_path}"
+        img_bytes = None
+        for part in response.candidates[0].content.parts:
+            if hasattr(part, "inline_data") and part.inline_data is not None:
+                img_bytes = part.inline_data.data
+                break
+
+        if img_bytes is None:
+            saved.append(f"  [{i:02d}] FAILED: no image in response")
+            continue
+
+        idx = f"_{i:02d}" if count > 1 else ""
+        if filename:
+            base = filename[:-4] if filename.endswith(".png") else filename
+            fname = f"{base}{idx}.png"
+        else:
+            fname = f"gemini{idx}_{slug}.png"
+        out_path = out_dir / fname
+        out_path.write_bytes(img_bytes)
+        saved.append(f"  [{i:02d}] {out_path}")
+
+        if open_after:
+            try:
+                if sys.platform == "darwin":
+                    subprocess.Popen(["open", str(out_path)])
+                elif sys.platform == "win32":
+                    os.startfile(str(out_path))
+                else:
+                    subprocess.Popen(["xdg-open", str(out_path)])
+            except Exception:
+                pass
+
+    successes = sum(1 for s in saved if "FAILED" not in s)
+    result = f"Generated {successes}/{count} image(s) (Gemini — free):\n"
+    result += "\n".join(saved)
     result += f"\n\nPrompt: {prompt}"
     result += f"\nModel:  gemini-2.0-flash-exp-image-generation"
     result += f"\nFree:   500 images/day via AI Studio key"
-    if text_note:
-        result += f"\nNote:   {text_note}"
     return result
 
 
