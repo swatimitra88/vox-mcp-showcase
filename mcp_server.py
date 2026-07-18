@@ -1567,7 +1567,9 @@ def set_google_api_key(api_key: str) -> str:
     return (
         f"✅ Google API key saved and verified!\n"
         f"Found {model_count} model(s) available in your account.\n"
-        "Vision tools (describe_image, ask_image, detect_objects) are ready."
+        "Ready to use:\n"
+        "  generate_image_google('...') — free image generation (500/day)\n"
+        "  describe_image / ask_image / detect_objects — vision analysis"
     )
 
 
@@ -1765,6 +1767,109 @@ def generate_image_openai(
     result += f"\nModel:   {model}"
     result += f"\nSize:    {size}"
     result += f"\nQuality: {quality}"
+    return result
+
+
+@mcp.tool()
+def generate_image_google(
+    prompt: str,
+    filename: str = None,
+    open_after: bool = True,
+) -> str:
+    """
+    Generate an image from a text prompt using Google Gemini — completely free.
+
+    Uses gemini-2.0-flash-exp-image-generation with your AI Studio key.
+    Free tier: 500 images/day, no billing required. The same google_api_key
+    used for describe_image and ask_image works here — no new key needed.
+
+    Compared to the other image tools:
+      Stability AI        ~$0.03–$0.08/image  (25 free credits then paid)
+      OpenAI gpt-image-1  ~$0.04–$0.19/image  (no free tier)
+      Google Gemini       FREE — 500/day       (AI Studio key, no billing)
+
+    Best for: quick iteration, high-volume generation, experimenting with prompts.
+    Limitation: fixed output size (~1024x1024); no style presets.
+
+    Args:
+        prompt:     Describe what you want to see. Be specific and descriptive.
+                      'A golden retriever on a sunny beach, photorealistic'
+                      'Oil painting of a rainy Mumbai street at night, Romantic era'
+                      'Minimalist logo for a coffee brand, flat design, pastel colours'
+                      'Futuristic city skyline at dusk, neon lights, cinematic'
+        filename:   Output filename (e.g. 'concept.png'). Auto-named if not set.
+        open_after: Open the image after saving. Default True.
+
+    Examples:
+        generate_image_google("A serene mountain lake at dawn, misty atmosphere")
+        generate_image_google("Vintage travel poster of Tokyo, retro illustration style")
+        generate_image_google("Portrait of a Bengal tiger, dramatic lighting, wildlife photo")
+    """
+    try:
+        from google import genai
+        from google.genai import types as gtypes
+    except ImportError:
+        return "google-genai is not installed. Run: pip install google-genai"
+
+    if not prompt or not prompt.strip():
+        return "prompt cannot be empty."
+
+    try:
+        api_key = get_google_api_key()
+    except ValueError as e:
+        return str(e)
+
+    try:
+        client = genai.Client(api_key=api_key)
+        response = client.models.generate_content(
+            model="gemini-2.0-flash-exp-image-generation",
+            contents=prompt,
+            config=gtypes.GenerateContentConfig(
+                response_modalities=["TEXT", "IMAGE"]
+            ),
+        )
+    except Exception as e:
+        return f"Google image generation failed: {e}"
+
+    img_bytes = None
+    text_note = ""
+    for part in response.candidates[0].content.parts:
+        if hasattr(part, "inline_data") and part.inline_data is not None:
+            img_bytes = part.inline_data.data
+        elif hasattr(part, "text") and part.text:
+            text_note = part.text.strip()
+
+    if img_bytes is None:
+        return f"No image returned. Model response: {text_note or '(none)'}"
+
+    out_dir = get_output_dir()
+    slug = "".join(
+        c for c in prompt.strip()[:40].replace(" ", "_").lower()
+        if c.isalnum() or c == "_"
+    )
+    fname = filename if filename else f"gemini_{slug}.png"
+    if not fname.endswith(".png"):
+        fname += ".png"
+    out_path = out_dir / fname
+    out_path.write_bytes(img_bytes)
+
+    if open_after:
+        try:
+            if sys.platform == "darwin":
+                subprocess.Popen(["open", str(out_path)])
+            elif sys.platform == "win32":
+                os.startfile(str(out_path))
+            else:
+                subprocess.Popen(["xdg-open", str(out_path)])
+        except Exception:
+            pass
+
+    result = f"Generated image (Gemini — free):\n  {out_path}"
+    result += f"\n\nPrompt: {prompt}"
+    result += f"\nModel:  gemini-2.0-flash-exp-image-generation"
+    result += f"\nFree:   500 images/day via AI Studio key"
+    if text_note:
+        result += f"\nNote:   {text_note}"
     return result
 
 
@@ -2400,9 +2505,11 @@ def status() -> str:
     cfg = load_config()
     api_key   = cfg.get("api_key", "")
     stab_key  = cfg.get("stability_api_key", "")
+    goog_key  = cfg.get("google_api_key", "")
     oai_key   = cfg.get("openai_api_key", "")
     key_set   = bool(api_key)  and api_key  != "YOUR_ELEVENLABS_API_KEY"
     stab_set  = bool(stab_key) and stab_key != "YOUR_STABILITY_API_KEY"
+    goog_set  = bool(goog_key) and goog_key != "YOUR_GOOGLE_API_KEY"
     oai_set   = bool(oai_key)  and oai_key  != "YOUR_OPENAI_API_KEY"
     voices    = cfg.get("voices", {})
     out_dir   = Path(cfg.get("output_dir", "~/Downloads/tts_output")).expanduser()
@@ -2412,6 +2519,7 @@ def status() -> str:
         f"  ElevenLabs key:   {'✅ Set (voice tools ready)' if key_set else '❌ Missing — say: set my ElevenLabs key to sk-...'}",
         f"  Stability AI key: {'✅ Set (generate_image ready)' if stab_set else '❌ Missing — say: set my Stability AI key to sk-...'}",
         f"  OpenAI key:       {'✅ Set (generate_image_openai ready)' if oai_set else '❌ Missing — say: set my OpenAI key to sk-...'}",
+        f"  Google API key:   {'✅ Set (generate_image_google + vision tools ready)' if goog_set else '❌ Missing — say: set my Google API key to AIza...'}",
         f"  Default Voice:    {cfg.get('default_voice', 'Rachel')}",
         f"  Default Mood:     {cfg.get('default_mood') or 'None'}",
         f"  Default Preset:   {cfg.get('default_preset', 'balanced')}",
@@ -2426,6 +2534,8 @@ def status() -> str:
         lines.append("  ✅ Image ready! Try: generate_image('a golden retriever on a sunny beach')")
     if oai_set:
         lines.append("  ✅ OpenAI ready! Try: generate_image_openai('a golden retriever on a sunny beach')")
+    if goog_set:
+        lines.append("  ✅ Google ready! Try: generate_image_google('a golden retriever on a sunny beach')  [FREE]")
     return "\n".join(lines)
 
 
