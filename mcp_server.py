@@ -2023,6 +2023,131 @@ def generate_image_hf(
 
 
 @mcp.tool()
+def generate_images_batch(
+    items: list,
+    width: int = 1024,
+    height: int = 1024,
+    model: str = "stabilityai/stable-diffusion-3-medium-diffusers",
+    open_after: bool = True,
+) -> str:
+    """
+    Generate multiple images in parallel from different prompts — free.
+
+    All images are generated simultaneously using threads, so 7 images
+    takes roughly the same time as 1. Each item is a dict with a prompt
+    and an optional filename.
+
+    Args:
+        items:      List of dicts, e.g.:
+                      [
+                        {"prompt": "Eiffel Tower at night", "filename": "eiffel"},
+                        {"prompt": "Big Ben at dawn", "filename": "bigben"},
+                        {"prompt": "Colosseum at sunset"}
+                      ]
+        width:      Image width in pixels (default 1024). Use 1360 for 16:9.
+        height:     Image height in pixels (default 1024). Use 768 for 16:9.
+        model:      HuggingFace model ID (default: stable-diffusion-3-medium).
+        open_after: Open each image after saving. Default True.
+
+    Per-item width/height override: add "width" or "height" keys to any item.
+
+    Examples:
+        generate_images_batch([
+            {"prompt": "Great Wall of China, cinematic", "filename": "great_wall"},
+            {"prompt": "Taj Mahal at dawn, ultra-realistic", "filename": "taj_mahal"},
+            {"prompt": "Paris at golden hour", "filename": "paris"},
+        ], width=1360, height=768)
+    """
+    try:
+        import requests as http
+    except ImportError:
+        return "requests is not installed. Run: pip install requests"
+
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+
+    if not items:
+        return "items list cannot be empty."
+
+    try:
+        api_key = get_huggingface_api_key()
+    except ValueError as e:
+        return str(e)
+
+    url = f"https://router.huggingface.co/hf-inference/models/{model}"
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+        "X-Wait-For-Model": "true",
+    }
+    out_dir = get_output_dir()
+    model_short = model.split("/")[-1]
+
+    def _generate_one(idx, item):
+        prompt = item.get("prompt", "").strip()
+        if not prompt:
+            return idx, None, "SKIPPED: empty prompt"
+
+        w = item.get("width", width)
+        h = item.get("height", height)
+        payload = {"inputs": prompt, "parameters": {"width": w, "height": h}}
+
+        try:
+            resp = http.post(url, headers=headers, json=payload, timeout=120)
+        except Exception as e:
+            return idx, None, f"FAILED: {e}"
+
+        if resp.status_code != 200:
+            try:
+                detail = resp.json()
+            except Exception:
+                detail = resp.text[:200]
+            return idx, None, f"FAILED ({resp.status_code}): {detail}"
+
+        fname_base = item.get("filename") or "".join(
+            c for c in prompt[:40].replace(" ", "_").lower()
+            if c.isalnum() or c == "_"
+        )
+        if fname_base.endswith(".png"):
+            fname_base = fname_base[:-4]
+        out_path = out_dir / f"{fname_base}.png"
+        out_path.write_bytes(resp.content)
+
+        if open_after:
+            try:
+                if sys.platform == "darwin":
+                    subprocess.Popen(["open", str(out_path)])
+                elif sys.platform == "win32":
+                    os.startfile(str(out_path))
+                else:
+                    subprocess.Popen(["xdg-open", str(out_path)])
+            except Exception:
+                pass
+
+        return idx, str(out_path), prompt
+
+    results = [None] * len(items)
+    with ThreadPoolExecutor(max_workers=min(len(items), 8)) as pool:
+        futures = {pool.submit(_generate_one, i, item): i for i, item in enumerate(items)}
+        for future in as_completed(futures):
+            idx, path, detail = future.result()
+            results[idx] = (path, detail)
+
+    lines = []
+    successes = 0
+    for i, (path, detail) in enumerate(results):
+        if path:
+            lines.append(f"  [{i+1:02d}] {path}")
+            successes += 1
+        else:
+            lines.append(f"  [{i+1:02d}] {detail}")
+
+    out = f"Generated {successes}/{len(items)} image(s) in parallel (HuggingFace — free):\n"
+    out += "\n".join(lines)
+    out += f"\n\nModel: {model_short} | Size: {width}×{height}"
+    return out
+
+
+@mcp.tool()
 def set_huggingface_api_key(api_key: str) -> str:
     """
     Save your Hugging Face API token for free image generation.
