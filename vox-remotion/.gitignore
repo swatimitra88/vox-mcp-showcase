@@ -1,0 +1,14 @@
+# Dependencies (includes Remotion's downloaded browser in node_modules/.remotion)
+node_modules/
+
+# Renders
+out/
+
+# OS / editor
+.DS_Store
+.vscode/
+.idea/
+
+# Env
+.env
+.env.*

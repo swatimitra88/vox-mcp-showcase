@@ -1,8 +1,8 @@
 {
-  "name": "tts-remotion",
+  "name": "vox-remotion",
   "version": "1.0.0",
   "private": true,
-  "description": "Remotion video compositions for the Text-to-speech tool: narration audio + images + captions to MP4",
+  "description": "Remotion video compositions for the vox suite: TTS narration + images + captions to MP4",
   "scripts": {
     "studio": "remotion studio src/index.ts",
     "render": "remotion render src/index.ts",
