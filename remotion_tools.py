@@ -1,0 +1,600 @@
+"""
+Remotion video rendering for vox-mcp.
+
+Renders run in the vox-remotion project (vox-remotion) as background
+jobs, because a render takes roughly 2-3x the narration length and would outlive any MCP call.
+
+Tools: render_remotion, render_remotion_status, cancel_remotion_render.
+Registered from mcp_server.py via register_remotion_tools(). This file is also the job runner:
+    python remotion_tools.py --run-job <job_dir>
+"""
+import fcntl
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
+import uuid
+from datetime import datetime
+from pathlib import Path
+
+DEFAULT_REMOTION_DIR = "vox-remotion"
+# GUI-launched MCP hosts (Claude Desktop) don't inherit the shell PATH, so look in Homebrew too.
+NODE_CANDIDATES = ["/opt/homebrew/bin/node", "/usr/local/bin/node"]
+CLI_JS = "node_modules/@remotion/cli/remotion-cli.js"
+JOBS_DIRNAME = "remotion_jobs"
+
+AUDIO_EXTS = {".mp3", ".wav", ".m4a", ".aac", ".ogg", ".flac"}
+WEB_IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif", ".bmp", ".svg"}
+CONVERT_IMAGE_EXTS = {".heic", ".heif", ".tif", ".tiff"}
+ORIENTATIONS = ("landscape", "portrait", "square")
+RENDER_TIMEOUT_SEC = 4 * 3600
+ACTIVE_STATES = ("preparing", "starting", "running")
+PROGRESS_RE = re.compile(r"\b(Rendered|Encoded)\s+(\d+)/(\d+)")
+
+
+# ── helpers ──────────────────────────────────────────────────────────────────
+
+def _find_node() -> str | None:
+    found = shutil.which("node")
+    if found:
+        return found
+    return next((c for c in NODE_CANDIDATES if Path(c).exists()), None)
+
+
+def _write_json_atomic(path: Path, data: dict) -> None:
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(data, indent=2))
+    tmp.replace(path)
+
+
+def _read_json(path: Path) -> dict:
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def _update_status(job_dir: Path, **fields) -> dict:
+    status = _read_json(job_dir / "status.json")
+    status.update(fields)
+    _write_json_atomic(job_dir / "status.json", status)
+    return status
+
+
+def _pid_alive(pid, must_contain: str = "") -> bool:
+    """True if pid is a live process whose command line contains must_contain (guards against pid reuse)."""
+    if not pid:
+        return False
+    try:
+        pid = int(pid)
+        # The server spawns the runner and never waits on it, so a dead runner lingers as a zombie
+        # that os.kill(pid, 0) still reports alive. Reap it first when it's our child.
+        try:
+            if os.waitpid(pid, os.WNOHANG)[0] == pid:
+                return False
+        except ChildProcessError:
+            pass
+        os.kill(pid, 0)
+    except (OSError, ValueError):
+        return False
+    if not must_contain:
+        return True
+    try:
+        cmd = subprocess.run(["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True, timeout=10).stdout
+    except subprocess.SubprocessError:
+        return True
+    return must_contain in cmd
+
+
+def _fmt_secs(secs: float) -> str:
+    secs = int(max(0, secs))
+    return f"{secs // 60}m {secs % 60:02d}s" if secs >= 60 else f"{secs}s"
+
+
+def _audio_duration_sec(path: Path) -> float | None:
+    ffprobe = shutil.which("ffprobe") or next(
+        (c for c in ["/opt/homebrew/bin/ffprobe", "/usr/local/bin/ffprobe"] if Path(c).exists()), None
+    )
+    if not ffprobe:
+        return None
+    try:
+        out = subprocess.run(
+            [ffprobe, "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(path)],
+            capture_output=True, text=True, timeout=30,
+        )
+        return float(out.stdout.strip())
+    except (subprocess.SubprocessError, ValueError):
+        return None
+
+
+def _copy_image(src: Path, public: Path, index: int) -> str:
+    ext = src.suffix.lower()
+    if ext in CONVERT_IMAGE_EXTS:
+        name = f"img_{index:03d}.jpg"
+        result = subprocess.run(
+            ["sips", "-s", "format", "jpeg", str(src), "--out", str(public / name)],
+            capture_output=True, text=True, timeout=120,
+        )
+        if result.returncode != 0 or not (public / name).exists():
+            raise RuntimeError(f"Could not convert {src.name} to JPEG: {result.stderr.strip()}")
+        return name
+    name = f"img_{index:03d}{'.jpg' if ext == '.jpeg' else ext}"
+    shutil.copy2(src, public / name)
+    return name
+
+
+def _natural_key(p: Path) -> list:
+    return [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", p.name)]
+
+
+def _collect_images(images, images_folder) -> list[Path]:
+    paths: list[Path] = []
+    if images_folder:
+        folder = Path(images_folder).expanduser()
+        if not folder.is_dir():
+            raise ValueError(f"images_folder not found: {folder}")
+        # Skip dotfiles: macOS writes '._name.jpg' AppleDouble sidecars on exFAT/FAT/SMB volumes.
+        paths += sorted(
+            (p for p in folder.iterdir()
+             if p.is_file() and not p.name.startswith(".") and p.suffix.lower() in WEB_IMAGE_EXTS | CONVERT_IMAGE_EXTS),
+            key=_natural_key,
+        )
+    for item in images or []:
+        p = Path(item).expanduser()
+        if not p.is_file():
+            raise ValueError(f"Image not found: {p}")
+        if p.suffix.lower() not in WEB_IMAGE_EXTS | CONVERT_IMAGE_EXTS:
+            raise ValueError(f"Unsupported image type: {p.name}")
+        paths.append(p)
+    return paths
+
+
+def _resolve_output(output_path, out_dir: Path, default_name: str) -> Path:
+    if not output_path:
+        return out_dir / default_name
+    out = Path(output_path).expanduser()
+    if not out.is_absolute():
+        out = out_dir / out
+    if out.is_dir() or str(output_path).endswith(("/", os.sep)):
+        return out / default_name
+    if out.suffix.lower() != ".mp4":
+        out = out.with_name(out.name + ".mp4")
+    return out
+
+
+def _clean_transcript(data: dict) -> dict:
+    """Drop untimed words: @remotion/elevenlabs rejects words without numeric start/end."""
+    if isinstance(data.get("words"), list):
+        data["words"] = [
+            w for w in data["words"]
+            if isinstance(w, dict) and isinstance(w.get("start"), (int, float)) and isinstance(w.get("end"), (int, float))
+        ]
+        return data
+    if isinstance(data.get("segments"), list):
+        return data
+    raise ValueError("Transcript must be ElevenLabs Speech-to-Text JSON (with 'words') or a segmented export (with 'segments').")
+
+
+def _transcribe_words(get_el_client, audio: Path) -> dict:
+    client = get_el_client()
+    with open(audio, "rb") as f:
+        result = client.speech_to_text.convert(
+            file=f, model_id="scribe_v1", timestamps_granularity="word", tag_audio_events=False,
+        )
+    data = result.model_dump() if hasattr(result, "model_dump") else dict(result)
+    data.setdefault("transcription_id", "")
+    return _clean_transcript(data)
+
+
+def _progress(job_dir: Path) -> tuple[str, int, int] | None:
+    try:
+        text = (job_dir / "render.log").read_text(errors="replace")[-20000:]
+    except OSError:
+        return None
+    matches = PROGRESS_RE.findall(text)
+    if not matches:
+        return None
+    phase, done, total = matches[-1]
+    return phase, int(done), int(total)
+
+
+def _error_summary(job_dir: Path, max_lines: int = 6) -> str:
+    try:
+        lines = (job_dir / "render.log").read_text(errors="replace").splitlines()
+    except OSError:
+        return ""
+    # Skip stack frames, progress, code-frame excerpts (" 12 │ ...") and Remotion's harmless page-close noise.
+    lines = [
+        l.strip() for l in lines
+        if l.strip() and not l.strip().startswith("at ") and not PROGRESS_RE.search(l)
+        and "│" not in l and "Was not able to close puppeteer page" not in l
+    ]
+    errors = [l for l in lines if re.search(r"error|invalid|failed|not found", l, re.I)]
+    return "\n".join((errors or lines)[-max_lines:])
+
+
+# ── background job runner (separate process) ─────────────────────────────────
+
+def _run_job(job_dir: Path) -> None:
+    job = _read_json(job_dir / "job.json")
+    cancelled = {"flag": False}
+
+    def _on_term(signum, frame):
+        cancelled["flag"] = True
+
+    # The cancel tool signals this runner; stay alive to stop the render cleanly and record the outcome.
+    signal.signal(signal.SIGTERM, _on_term)
+
+    started = time.time()
+    _update_status(job_dir, state="running", runner_pid=os.getpid(), started_at=started)
+    with open(job_dir / "render.log", "w") as log:
+        try:
+            proc = subprocess.Popen(
+                job["cmd"], cwd=job["cwd"], env={**os.environ, "PATH": job["path_env"]},
+                stdout=log, stderr=subprocess.STDOUT,
+            )
+        except OSError as e:
+            shutil.rmtree(job_dir / "public", ignore_errors=True)
+            _update_status(job_dir, state="failed", error=f"Could not start render: {e}", finished_at=time.time())
+            return
+        _update_status(job_dir, render_pid=proc.pid)
+        # Remotion only cleans up (closes its detached Chrome) on SIGINT; SIGTERM leaves it rendering.
+        stop_sent_at = None
+        timed_out = False
+        while True:
+            try:
+                rc = proc.wait(timeout=1)
+                break
+            except subprocess.TimeoutExpired:
+                if stop_sent_at is None and (cancelled["flag"] or time.time() - started > RENDER_TIMEOUT_SEC):
+                    timed_out = not cancelled["flag"]
+                    proc.send_signal(signal.SIGINT)
+                    stop_sent_at = time.time()
+                elif stop_sent_at is not None and time.time() - stop_sent_at > 20:
+                    proc.kill()
+
+    # Remotion writes to a temp file in the job dir; only a finished render replaces the real output path,
+    # so cancelling never deletes an earlier video that already lives there.
+    rendered = Path(job["render_to"])
+    output = Path(job["output"])
+    finished = time.time()
+    shutil.rmtree(job_dir / "public", ignore_errors=True)
+    if cancelled["flag"] or timed_out:
+        rendered.unlink(missing_ok=True)
+        if timed_out:
+            _update_status(job_dir, state="failed", error="Render exceeded the 4 hour limit.", finished_at=finished)
+        else:
+            _update_status(job_dir, state="cancelled", finished_at=finished)
+    elif rc == 0 and rendered.exists():
+        try:
+            shutil.move(str(rendered), str(output))
+        except OSError as e:
+            _update_status(job_dir, state="failed", error=f"Rendered, but could not save to {output}: {e}. "
+                           f"The video is at {rendered}", finished_at=finished)
+            return
+        _update_status(job_dir, state="succeeded", finished_at=finished, size_mb=round(output.stat().st_size / 1e6, 1))
+        if job.get("open_after") and sys.platform == "darwin":
+            subprocess.Popen(["open", str(output)])
+    else:
+        rendered.unlink(missing_ok=True)
+        _update_status(job_dir, state="failed", exit_code=rc, error=_error_summary(job_dir), finished_at=finished)
+
+
+# ── MCP tools ────────────────────────────────────────────────────────────────
+
+def register_remotion_tools(mcp, *, load_config, get_output_dir, get_el_client) -> None:
+
+    def jobs_root() -> Path:
+        root = get_output_dir() / JOBS_DIRNAME
+        root.mkdir(parents=True, exist_ok=True)
+        return root
+
+    def refresh(job_dir: Path) -> dict:
+        status = _read_json(job_dir / "status.json")
+        if status.get("state") == "preparing":
+            # The server process itself is copying assets / transcribing for this job.
+            if _pid_alive(status.get("prep_pid")):
+                return status
+            shutil.rmtree(job_dir / "public", ignore_errors=True)
+            return _update_status(job_dir, state="failed", error="Preparation was interrupted.", finished_at=time.time())
+        if status.get("state") not in ("starting", "running"):
+            return status
+        if _pid_alive(status.get("runner_pid"), must_contain="--run-job"):
+            return status
+        if time.time() - status.get("created_at", 0) <= 30:
+            return status
+        # The runner may have written its final state between our read and the pid check.
+        status = _read_json(job_dir / "status.json")
+        if status.get("state") not in ("starting", "running"):
+            return status
+        # Runner died without finishing (force-killed, crashed): stop an orphaned Remotion render too.
+        if _pid_alive(status.get("render_pid"), must_contain="remotion-cli"):
+            try:
+                os.kill(int(status["render_pid"]), signal.SIGINT)
+            except OSError:
+                pass
+        shutil.rmtree(job_dir / "public", ignore_errors=True)
+        return _update_status(
+            job_dir, state="failed",
+            error=_error_summary(job_dir) or "Render process exited unexpectedly.", finished_at=time.time(),
+        )
+
+    def active_job() -> Path | None:
+        for d in sorted(jobs_root().iterdir(), reverse=True):
+            if d.is_dir() and refresh(d).get("state") in ACTIVE_STATES:
+                return d
+        return None
+
+    def describe(job_dir: Path) -> str:
+        s = refresh(job_dir)
+        job = _read_json(job_dir / "job.json")
+        state = s.get("state", "unknown")
+        lines = [f"Job {job_dir.name}: {state.upper()}", f"  Output: {job.get('output', '?')}"]
+        now = time.time()
+        if state == "preparing":
+            lines.append("  Preparing assets (copying images, transcribing)…")
+        elif state in ("starting", "running"):
+            elapsed = now - s.get("started_at", s.get("created_at", now))
+            prog = _progress(job_dir)
+            if prog:
+                phase, done, total = prog
+                pct = done / total * 100 if total else 0
+                lines.append(f"  Progress: {phase} {done}/{total} frames ({pct:.0f}%), elapsed {_fmt_secs(elapsed)}")
+                if done > 0 and phase == "Rendered":
+                    lines.append(f"  Estimated time left: ~{_fmt_secs(elapsed / done * (total - done))}")
+            else:
+                lines.append(f"  Preparing (bundling, reading audio)… elapsed {_fmt_secs(elapsed)}")
+        elif state == "succeeded":
+            took = s.get("finished_at", now) - s.get("started_at", now)
+            lines.append(f"  Done in {_fmt_secs(took)} · {s.get('size_mb', '?')} MB")
+        elif state == "failed":
+            lines.append(f"  Error:\n    " + (s.get("error") or "unknown").replace("\n", "\n    "))
+            lines.append(f"  Full log: {job_dir / 'render.log'}")
+        return "\n".join(lines)
+
+    @mcp.tool()
+    def render_remotion(
+        audio_path: str,
+        images: list[str] = None,
+        images_folder: str = None,
+        title: str = "",
+        orientation: str = "landscape",
+        transcript_path: str = None,
+        auto_captions: bool = False,
+        music_path: str = None,
+        music_volume: float = 0.15,
+        accent_color: str = "#F5B83D",
+        show_waveform: bool = True,
+        composition: str = "Narrated",
+        output_path: str = None,
+        open_after: bool = True,
+    ) -> str:
+        """
+        Render a narrated video (MP4) with Remotion: narration + images + word-highlighted captions.
+
+        Starts a BACKGROUND render and returns a job id immediately. A render takes roughly
+        2-3x the narration length (12s ≈ 35s, 10 min ≈ 25 min). Check with
+        render_remotion_status(job_id); the MP4 opens automatically when done (open_after).
+        Free (runs locally), EXCEPT auto_captions=True, which calls ElevenLabs Speech-to-Text
+        and uses STT credits. Only one render runs at a time.
+
+        Video: Ken Burns slides with crossfades (images split evenly over the narration, or an
+        animated gradient if none), optional title card, TikTok-style captions, voice waveform,
+        optional looping background music. Length = narration + 0.6s, 30fps.
+
+        Args:
+            audio_path:      Narration file (mp3, wav, m4a, aac, ogg, flac), e.g. from speak().
+            images:          Image file paths in display order (jpg/png/webp/gif/avif/bmp/svg;
+                             HEIC/TIFF are converted to JPEG automatically).
+            images_folder:   Folder of images, used in filename order (added before `images`).
+            title:           Title shown for the first 2.5s. Empty for none.
+            orientation:     'landscape' (1920x1080), 'portrait' (1080x1920, Shorts/Reels), 'square'.
+            transcript_path: ElevenLabs STT JSON (with word timings) for captions. Reuse the
+                             *.transcript.json saved by an earlier auto_captions render.
+            auto_captions:   Transcribe the narration with ElevenLabs STT for captions (costs credits).
+                             The transcript is saved next to the video for reuse.
+            music_path:      Optional background music (looped), e.g. from generate_music().
+            music_volume:    Music level 0-1 (default 0.15).
+            accent_color:    Hex colour for highlighted words, title rule and waveform.
+            show_waveform:   Show voice-reactive bars at the bottom.
+            composition:     Remotion composition id in vox-remotion (default 'Narrated').
+            output_path:     Where to save the MP4. Default: output folder/remotion_<audio>_<job>.mp4
+            open_after:      Open the MP4 when the render finishes.
+
+        Examples:
+            render_remotion("~/Downloads/tts_output/intro.mp3", images_folder="~/Downloads/tts_output/ep5_imgs",
+                            title="Episode 5", auto_captions=True)
+            render_remotion("/path/narration.mp3", images=["/path/a.png", "/path/b.png"],
+                            orientation="portrait", transcript_path="/path/narration.transcript.json")
+        """
+        # Validate inputs before doing any work.
+        audio = Path(audio_path).expanduser()
+        if not audio.is_file():
+            return f"Audio file not found: {audio}"
+        if audio.suffix.lower() not in AUDIO_EXTS:
+            return f"Unsupported audio type '{audio.suffix}'. Use one of: {', '.join(sorted(AUDIO_EXTS))}"
+        if orientation not in ORIENTATIONS:
+            return f"orientation must be one of: {', '.join(ORIENTATIONS)}"
+        if not re.fullmatch(r"#[0-9a-fA-F]{6}", accent_color or ""):
+            return "accent_color must be a hex colour like #F5B83D"
+        if not 0 <= music_volume <= 1:
+            return "music_volume must be between 0 and 1"
+        # No leading dash: the id is a CLI argument and "-x"/"--flag" would be parsed as an option.
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]*", composition or ""):
+            return "composition must be a Remotion composition id (letters, digits, dashes; not starting with a dash)"
+        if transcript_path and auto_captions:
+            return "Use either transcript_path or auto_captions, not both."
+        music = Path(music_path).expanduser() if music_path else None
+        if music and (not music.is_file() or music.suffix.lower() not in AUDIO_EXTS):
+            return f"Music file not found or unsupported: {music}"
+        transcript_src = Path(transcript_path).expanduser() if transcript_path else None
+        if transcript_src and not transcript_src.is_file():
+            return f"Transcript not found: {transcript_src}"
+        try:
+            image_paths = _collect_images(images, images_folder)
+        except ValueError as e:
+            return str(e)
+
+        # Check the render setup.
+        remotion_dir = Path(load_config().get("remotion_dir", DEFAULT_REMOTION_DIR)).expanduser()
+        if not (remotion_dir / "package.json").is_file():
+            return (f"vox-remotion project not found at {remotion_dir}.\n"
+                    f"Clone it: git clone <vox-remotion-repo-url> {remotion_dir}\n"
+                    "or set \"remotion_dir\" in config.json.")
+        if not (remotion_dir / CLI_JS).is_file():
+            return f"Remotion is not installed in {remotion_dir}. Run: cd {remotion_dir} && npm install"
+        node = _find_node()
+        if not node:
+            return "Node.js not found. Install it with: brew install node"
+        # Resolve and check the output path up front, before copying assets or paying for STT.
+        out_dir = get_output_dir()
+        job_id = f"{datetime.now():%Y%m%d-%H%M%S}-{uuid.uuid4().hex[:4]}"
+        out = _resolve_output(output_path, out_dir, f"remotion_{audio.stem}_{job_id}.mp4")
+        try:
+            out.parent.mkdir(parents=True, exist_ok=True)
+        except OSError as e:
+            return f"Cannot create the output folder {out.parent}: {e}"
+        if not os.access(out.parent, os.W_OK):
+            return f"Output folder is not writable: {out.parent}"
+
+        # One render at a time, also across server instances (Claude Desktop and Claude Code share the
+        # jobs folder): check and claim under a file lock, and mark the job active before slow preparation.
+        job_dir = jobs_root() / job_id
+        with open(jobs_root() / ".lock", "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            running = active_job()
+            if running:
+                return "A render is already running — wait for it or cancel it first.\n\n" + describe(running)
+            (job_dir / "public").mkdir(parents=True)
+            _update_status(job_dir, state="preparing", prep_pid=os.getpid(), created_at=time.time())
+
+        # Prepare the job folder: assets get safe names inside a per-job public dir.
+        public = job_dir / "public"
+        notes = []
+        try:
+            audio_name = f"narration{audio.suffix.lower()}"
+            shutil.copy2(audio, public / audio_name)
+            image_names = [_copy_image(p, public, i + 1) for i, p in enumerate(image_paths)]
+            props = {
+                "audioFile": audio_name,
+                "images": image_names,
+                "title": title or "",
+                "orientation": orientation,
+                "musicVolume": music_volume,
+                "accentColor": accent_color,
+                "showWaveform": show_waveform,
+            }
+            if music:
+                props["musicFile"] = f"music{music.suffix.lower()}"
+                shutil.copy2(music, public / props["musicFile"])
+            transcript = None
+            if transcript_src:
+                transcript = _clean_transcript(json.loads(transcript_src.read_text()))
+            elif auto_captions:
+                transcript = _transcribe_words(get_el_client, audio)
+                saved = out.parent / f"{audio.stem}.transcript.json"
+                saved.write_text(json.dumps(transcript, indent=1))
+                notes.append(f"Transcript saved for reuse (pass as transcript_path): {saved}")
+            if transcript is not None:
+                (public / "transcript.json").write_text(json.dumps(transcript))
+                props["transcriptFile"] = "transcript.json"
+        except Exception as e:
+            shutil.rmtree(job_dir, ignore_errors=True)
+            return f"Could not prepare render job: {e}" + "".join(f"\n{n}" for n in notes)
+
+        (job_dir / "props.json").write_text(json.dumps(props, indent=2))
+        render_to = job_dir / "render.mp4"
+        cmd = [
+            node, str(remotion_dir / CLI_JS), "render", "src/index.ts", composition, str(render_to),
+            f"--props={job_dir / 'props.json'}", f"--public-dir={public}",
+        ]
+        node_dir = str(Path(node).parent)
+        _write_json_atomic(job_dir / "job.json", {
+            "cmd": cmd, "cwd": str(remotion_dir), "output": str(out), "render_to": str(render_to),
+            "open_after": open_after, "path_env": node_dir + os.pathsep + os.environ.get("PATH", ""),
+            "audio": str(audio), "images": len(image_names), "composition": composition,
+        })
+        _update_status(job_dir, state="starting", created_at=time.time())
+
+        # The runner records its own pid in status.json; writing it here too would race.
+        try:
+            subprocess.Popen(
+                [sys.executable, str(Path(__file__).resolve()), "--run-job", str(job_dir)],
+                cwd=str(remotion_dir), start_new_session=True,
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+        except OSError as e:
+            shutil.rmtree(public, ignore_errors=True)
+            _update_status(job_dir, state="failed", error=f"Could not start render job: {e}", finished_at=time.time())
+            return f"Could not start render job: {e}"
+
+        duration = _audio_duration_sec(audio)
+        lines = [
+            f"🎬 Render started — job {job_id}",
+            f"  Composition: {composition} · {orientation} · {len(image_names)} image(s)"
+            + (" · captions" if transcript is not None else " · no captions")
+            + (" · music" if music else ""),
+            f"  Output: {out}",
+        ]
+        if duration:
+            lines.append(f"  Narration {_fmt_secs(duration)} → expect roughly {_fmt_secs(duration * 2)}–{_fmt_secs(duration * 3 + 20)} to render.")
+        lines += notes
+        lines.append(f"Check progress: render_remotion_status('{job_id}')")
+        return "\n".join(lines)
+
+    @mcp.tool()
+    def render_remotion_status(job_id: str = None) -> str:
+        """
+        Check Remotion render jobs started with render_remotion. Free, no API cost.
+
+        Args:
+            job_id: Job to check. Omit to list the 5 most recent jobs.
+
+        Returns progress (frames rendered, % and time left), the output path when done,
+        or the error and log path if it failed.
+        """
+        root = jobs_root()
+        if job_id:
+            job_dir = root / job_id
+            if not re.fullmatch(r"[0-9A-Za-z-]+", job_id) or not job_dir.is_dir():
+                return f"No render job '{job_id}'. Call render_remotion_status() to list jobs."
+            return describe(job_dir)
+        jobs = [d for d in sorted(root.iterdir(), reverse=True) if d.is_dir()][:5]
+        if not jobs:
+            return "No Remotion render jobs yet."
+        return "\n\n".join(describe(d) for d in jobs)
+
+    @mcp.tool()
+    def cancel_remotion_render(job_id: str) -> str:
+        """
+        Stop a running Remotion render started with render_remotion. Free, no API cost.
+
+        Args:
+            job_id: The job id returned by render_remotion.
+        """
+        job_dir = jobs_root() / job_id
+        if not re.fullmatch(r"[0-9A-Za-z-]+", job_id) or not job_dir.is_dir():
+            return f"No render job '{job_id}'."
+        status = refresh(job_dir)
+        if status.get("state") not in ("starting", "running"):
+            return f"Job {job_id} is not running (state: {status.get('state')})."
+        if not status.get("runner_pid"):
+            return f"Job {job_id} is still starting; try again in a few seconds."
+        try:
+            os.kill(int(status["runner_pid"]), signal.SIGTERM)
+        except (OSError, ValueError) as e:
+            return f"Could not stop job {job_id}: {e}"
+        for _ in range(50):
+            if _read_json(job_dir / "status.json").get("state") in ("cancelled", "succeeded", "failed"):
+                state = _read_json(job_dir / "status.json").get("state")
+                return f"Cancelled render {job_id}." if state == "cancelled" else f"Job {job_id} ended as {state} before it could be cancelled."
+            time.sleep(0.5)
+        return f"Stop signal sent to render {job_id}; it should finish cancelling in a moment."
+
+
+if __name__ == "__main__" and len(sys.argv) == 3 and sys.argv[1] == "--run-job":
+    _run_job(Path(sys.argv[2]))

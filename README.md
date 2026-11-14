@@ -195,6 +195,9 @@ Generate thunderstorm at night
 | `images_from_folder` | List image files in a folder to feed into video creation |
 | `audio_from_folder` | List audio files in a folder to feed into video creation |
 | `create_video` | Combine images + audio into an MP4 with transitions |
+| `render_remotion` | Narration + images + word-highlighted captions → MP4 via Remotion (background job) |
+| `render_remotion_status` | Progress, time left, or the error for a Remotion render |
+| `cancel_remotion_render` | Stop a running Remotion render |
 | `generate_sound_effect` | Ambient / background audio |
 | `speech_to_speech` | Transform voice in an audio file |
 | `transcribe` | Audio file → text |
@@ -338,6 +341,32 @@ apt-get install ffmpeg  # Ubuntu
 
 ---
 
+## 🎞️ Narrated Videos with Remotion
+
+`render_remotion` turns a narration file into a finished video with the [vox-remotion](vox-remotion) project. The video has Ken Burns image slides with crossfades, a title card, TikTok-style captions that highlight each spoken word, a voice waveform and optional background music, in landscape, portrait (Shorts/Reels) or square.
+
+```
+Make a portrait video from ~/Downloads/tts_output/intro.mp3 with the images in ~/Downloads/tts_output/ep5 and auto captions
+How is my render doing?
+Cancel the render
+```
+
+- **Runs in the background.** A render takes roughly 2–3× the narration length (12s ≈ 30s, 10 min ≈ 25 min). The tool returns a job id straight away. Check it with `render_remotion_status`, and the MP4 opens when it's done. Only one render runs at a time.
+- **Captions:** pass `transcript_path` (ElevenLabs Speech-to-Text JSON), or set `auto_captions=True` to transcribe the narration with ElevenLabs STT. **That uses STT credits.** The transcript is saved next to the video so later renders can reuse it for free.
+- **Images:** jpg, png, webp, gif, avif, bmp or svg. HEIC and TIFF are converted to JPEG automatically.
+- Everything else is free and runs locally.
+
+**Setup (one time):**
+```bash
+git clone <vox-remotion-repo-url> vox-remotion
+cd vox-remotion && npm install
+```
+This needs Node.js (`brew install node`). The tool finds Homebrew's Node even when Claude Desktop launches the server without your shell `PATH`. If you keep the project somewhere else, set `"remotion_dir"` in `config.json`.
+
+Job files (props, log, status) are kept in `<output folder>/remotion_jobs/<job id>/`. The copied assets are deleted after a successful render.
+
+---
+
 ## 🔍 Image Understanding
 
 Analyse any image on your computer using Google Gemini vision — describe it, ask questions about it, or detect what's in it.
@@ -382,6 +411,8 @@ All settings live in `config.json`:
 ```
 
 You can edit this directly or use commands in Claude to update it.
+
+Optional: `"remotion_dir"` sets where the vox-remotion project lives (default `vox-remotion`). `render_remotion` uses it.
 
 **Keep your real keys out of git.** Create a `config.local.json` next to `config.json` (it is git-ignored) and put your actual keys there — vox-mcp merges both files at startup, with `config.local.json` winning:
 

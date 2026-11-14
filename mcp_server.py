@@ -2513,5 +2513,12 @@ def status() -> str:
     return "\n".join(lines)
 
 
+# ── Remotion video rendering (background jobs in vox-remotion) ───────────────
+
+from remotion_tools import register_remotion_tools
+
+register_remotion_tools(mcp, load_config=load_config, get_output_dir=get_output_dir, get_el_client=get_el_client)
+
+
 if __name__ == "__main__":
     mcp.run()
