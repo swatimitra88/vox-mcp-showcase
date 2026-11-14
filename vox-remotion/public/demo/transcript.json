@@ -1,0 +1,435 @@
+{
+ "language_code": "en",
+ "language_probability": 1,
+ "text": "Two thousand years ago, a Roman emperor stood over the body of Alexander the Great. He laid a golden crown on it\u2026 leaned in a little too close\u2026 and, the story",
+ "words": [
+  {
+   "text": "Two",
+   "start": 0.14,
+   "end": 0.19,
+   "type": "word",
+   "logprob": 0.0
+  },
+  {
+   "text": " ",
+   "start": 0.14,
+   "end": 0.14,
+   "type": "spacing",
+   "logprob": 0.0
+  },
+  {
+   "text": "thousand",
+   "start": 0.14,
+   "end": 0.48,
+   "type": "word",
+   "logprob": 0.0
+  },
+  {
+   "text": " ",
+   "start": 0.48,
+   "end": 0.48,
+   "type": "spacing",
+   "logprob": 0.0
+  },
+  {
+   "text": "years",
+   "start": 0.48,
+   "end": 0.7,
+   "type": "word",
+   "logprob": 0.0
+  },
+  {
+   "text": " ",
+   "start": 0.7,
+   "end": 0.7,
+   "type": "spacing",
+   "logprob": 0.0
+  },
+  {
+   "text": "ago,",
+   "start": 0.7,
+   "end": 1.55,
+   "type": "word",
+   "logprob": 0.0
+  },
+  {
+   "text": " ",
+   "start": 1.55,
+   "end": 1.66,
+   "type": "spacing",
+   "logprob": 0.0
+  },
+  {
+   "text": "a",
+   "start": 1.66,
+   "end": 1.71,
+   "type": "word",
+   "logprob": 0.0
+  },
+  {
+   "text": " ",
+   "start": 1.68,
+   "end": 1.68,
+   "type": "spacing",
+   "logprob": 0.0
+  },
+  {
+   "text": "Roman",
+   "start": 1.68,
+   "end": 1.92,
+   "type": "word",
+   "logprob": 0.0
+  },
+  {
+   "text": " ",
+   "start": 1.92,
+   "end": 1.92,
+   "type": "spacing",
+   "logprob": 0.0
+  },
+  {
+   "text": "emperor",
+   "start": 1.92,
+   "end": 2.34,
+   "type": "word",
+   "logprob": 0.0
+  },
+  {
+   "text": " ",
+   "start": 2.34,
+   "end": 2.34,
+   "type": "spacing",
+   "logprob": 0.0
+  },
+  {
+   "text": "stood",
+   "start": 2.34,
+   "end": 2.74,
+   "type": "word",
+   "logprob": 0.0
+  },
+  {
+   "text": " ",
+   "start": 2.74,
+   "end": 2.74,
+   "type": "spacing",
+   "logprob": 0.0
+  },
+  {
+   "text": "over",
+   "start": 2.74,
+   "end": 2.98,
+   "type": "word",
+   "logprob": 0.0
+  },
+  {
+   "text": " ",
+   "start": 2.98,
+   "end": 2.98,
+   "type": "spacing",
+   "logprob": 0.0
+  },
+  {
+   "text": "the",
+   "start": 2.98,
+   "end": 3.1,
+   "type": "word",
+   "logprob": 0.0
+  },
+  {
+   "text": " ",
+   "start": 3.1,
+   "end": 3.1,
+   "type": "spacing",
+   "logprob": 0.0
+  },
+  {
+   "text": "body",
+   "start": 3.1,
+   "end": 3.38,
+   "type": "word",
+   "logprob": 0.0
+  },
+  {
+   "text": " ",
+   "start": 3.38,
+   "end": 3.38,
+   "type": "spacing",
+   "logprob": 0.0
+  },
+  {
+   "text": "of",
+   "start": 3.38,
+   "end": 3.6,
+   "type": "word",
+   "logprob": 0.0
+  },
+  {
+   "text": " ",
+   "start": 3.6,
+   "end": 3.6,
+   "type": "spacing",
+   "logprob": 0.0
+  },
+  {
+   "text": "Alexander",
+   "start": 3.6,
+   "end": 3.98,
+   "type": "word",
+   "logprob": 0.0
+  },
+  {
+   "text": " ",
+   "start": 3.98,
+   "end": 3.98,
+   "type": "spacing",
+   "logprob": 0.0
+  },
+  {
+   "text": "the",
+   "start": 3.98,
+   "end": 4.28,
+   "type": "word",
+   "logprob": 0.0
+  },
+  {
+   "text": " ",
+   "start": 4.28,
+   "end": 4.28,
+   "type": "spacing",
+   "logprob": 0.0
+  },
+  {
+   "text": "Great.",
+   "start": 4.28,
+   "end": 4.66,
+   "type": "word",
+   "logprob": 0.0
+  },
+  {
+   "text": " ",
+   "start": 4.66,
+   "end": 5.5,
+   "type": "spacing",
+   "logprob": 0.0
+  },
+  {
+   "text": "He",
+   "start": 5.5,
+   "end": 5.6,
+   "type": "word",
+   "logprob": 0.0
+  },
+  {
+   "text": " ",
+   "start": 5.6,
+   "end": 5.6,
+   "type": "spacing",
+   "logprob": 0.0
+  },
+  {
+   "text": "laid",
+   "start": 5.6,
+   "end": 5.76,
+   "type": "word",
+   "logprob": 0.0
+  },
+  {
+   "text": " ",
+   "start": 5.76,
+   "end": 5.76,
+   "type": "spacing",
+   "logprob": 0.0
+  },
+  {
+   "text": "a",
+   "start": 5.76,
+   "end": 5.94,
+   "type": "word",
+   "logprob": 0.0
+  },
+  {
+   "text": " ",
+   "start": 5.94,
+   "end": 5.94,
+   "type": "spacing",
+   "logprob": 0.0
+  },
+  {
+   "text": "golden",
+   "start": 5.94,
+   "end": 6.22,
+   "type": "word",
+   "logprob": 0.0
+  },
+  {
+   "text": " ",
+   "start": 6.22,
+   "end": 6.22,
+   "type": "spacing",
+   "logprob": 0.0
+  },
+  {
+   "text": "crown",
+   "start": 6.22,
+   "end": 6.56,
+   "type": "word",
+   "logprob": 0.0
+  },
+  {
+   "text": " ",
+   "start": 6.56,
+   "end": 6.56,
+   "type": "spacing",
+   "logprob": 0.0
+  },
+  {
+   "text": "on",
+   "start": 6.56,
+   "end": 6.84,
+   "type": "word",
+   "logprob": 0.0
+  },
+  {
+   "text": " ",
+   "start": 6.84,
+   "end": 7.86,
+   "type": "spacing",
+   "logprob": 0.0
+  },
+  {
+   "text": "it\u2026",
+   "start": 7.86,
+   "end": 7.96,
+   "type": "word",
+   "logprob": 0.0
+  },
+  {
+   "text": " ",
+   "start": 7.96,
+   "end": 7.96,
+   "type": "spacing",
+   "logprob": 0.0
+  },
+  {
+   "text": "leaned",
+   "start": 7.96,
+   "end": 8.2,
+   "type": "word",
+   "logprob": 0.0
+  },
+  {
+   "text": " ",
+   "start": 8.2,
+   "end": 8.2,
+   "type": "spacing",
+   "logprob": 0.0
+  },
+  {
+   "text": "in",
+   "start": 8.2,
+   "end": 8.36,
+   "type": "word",
+   "logprob": 0.0
+  },
+  {
+   "text": " ",
+   "start": 8.36,
+   "end": 8.36,
+   "type": "spacing",
+   "logprob": 0.0
+  },
+  {
+   "text": "a",
+   "start": 8.36,
+   "end": 8.52,
+   "type": "word",
+   "logprob": 0.0
+  },
+  {
+   "text": " ",
+   "start": 8.52,
+   "end": 8.52,
+   "type": "spacing",
+   "logprob": 0.0
+  },
+  {
+   "text": "little",
+   "start": 8.52,
+   "end": 8.74,
+   "type": "word",
+   "logprob": 0.0
+  },
+  {
+   "text": " ",
+   "start": 8.74,
+   "end": 8.74,
+   "type": "spacing",
+   "logprob": 0.0
+  },
+  {
+   "text": "too",
+   "start": 8.74,
+   "end": 9.0,
+   "type": "word",
+   "logprob": 0.0
+  },
+  {
+   "text": " ",
+   "start": 9.0,
+   "end": 9.0,
+   "type": "spacing",
+   "logprob": 0.0
+  },
+  {
+   "text": "close\u2026",
+   "start": 9.0,
+   "end": 10.2,
+   "type": "word",
+   "logprob": 0.0
+  },
+  {
+   "text": " ",
+   "start": 10.2,
+   "end": 10.34,
+   "type": "spacing",
+   "logprob": 0.0
+  },
+  {
+   "text": "and,",
+   "start": 10.34,
+   "end": 10.94,
+   "type": "word",
+   "logprob": 0.0
+  },
+  {
+   "text": " ",
+   "start": 10.94,
+   "end": 11.04,
+   "type": "spacing",
+   "logprob": 0.0
+  },
+  {
+   "text": "the",
+   "start": 11.04,
+   "end": 11.14,
+   "type": "word",
+   "logprob": 0.0
+  },
+  {
+   "text": " ",
+   "start": 11.14,
+   "end": 11.14,
+   "type": "spacing",
+   "logprob": 0.0
+  },
+  {
+   "text": "story",
+   "start": 11.14,
+   "end": 11.4,
+   "type": "word",
+   "logprob": 0.0
+  }
+ ],
+ "transcription_id": "demo-ep4-intro"
+}
