@@ -1,3 +1,6 @@
+import type {MapCue} from './maps';
+import type {OverlayCue} from './overlays';
+
 // Fully resolved History types: what components receive after lib/metadata normalises the input manifest.
 // The input format (most fields optional) lives in schema.ts.
 
@@ -136,6 +139,9 @@ export type ResolvedManifest = {
   duckMusic: boolean;
   sfx: SfxCue[];
   shots: ShotCue[];
+  /** All maps and overlays at absolute seconds (segment-relative cues resolved by lib/metadata). */
+  maps: MapCue[];
+  overlays: OverlayCue[];
   parts: Part[];
   chapterLabel: string;
   showChapterNumbers: boolean;

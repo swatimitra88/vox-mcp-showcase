@@ -1,14 +1,17 @@
 import React, {useMemo} from 'react';
-import {AbsoluteFill, Html5Audio, Sequence, useCurrentFrame} from 'remotion';
+import {AbsoluteFill, Html5Audio, Sequence, useCurrentFrame, useVideoConfig} from 'remotion';
 import {resolveAsset} from '../lib/assets';
 import {Background, FilmGrade} from './components/Background';
-import {HistoryCaptions} from './components/Captions';
+import {HistoryCaptions, muteOpacity, type MutedWindow} from './components/Captions';
+import {MapLayer} from './components/MapLayer';
 import {NameLabel} from './components/NameLabel';
+import {OverlayView} from './components/Overlays';
 import {HistoryOutro} from './components/Outro';
 import {PartIntro} from './components/PartIntro';
 import {ShotTrack} from './components/ShotTrack';
 import {VideoCutaway} from './components/VideoCutaway';
 import type {HistoryVideoProps} from './metadata';
+import {isFullFrameOverlay, OVERLAY_Z_ORDER} from './overlays';
 import {buildTimeline, safeInterpolate, secToFrames, type Block} from './timeline';
 import type {Part, ResolvedManifest, Theme} from './types';
 
@@ -16,6 +19,33 @@ const FadeIn: React.FC<{frames: number; children: React.ReactNode}> = ({frames, 
   const frame = useCurrentFrame();
   const opacity = frames <= 0 ? 1 : safeInterpolate(frame, [0, frames], [0, 1]);
   return <AbsoluteFill style={{opacity}}>{children}</AbsoluteFill>;
+};
+
+/** Fades its children out around (and hides them inside) any window of sequence-local seconds. */
+const Muted: React.FC<{windows: MutedWindow[]; children: React.ReactNode}> = ({windows, children}) => {
+  const opacity = muteOpacity(useCurrentFrame() / useVideoConfig().fps, windows);
+  return opacity <= 0 ? null : <AbsoluteFill style={{opacity}}>{children}</AbsoluteFill>;
+};
+
+/**
+ * Height from the bottom edge that a map's timeline band covers (mirrors MapLayer's TimelineBand:
+ * band 170u, lifted into the safe margin, 6% in portrait).
+ */
+const timelineBandFromBottom = (W: number, H: number): number => {
+  const u = Math.min(W, H) / 1080;
+  const my = Math.round(H * 0.06);
+  const band = 170 * u;
+  const lift = Math.max(H > W ? Math.round(H * 0.06) : 0, Math.ceil(my - (band - 84 * u - 14 * u - 30 * u * 1.2)));
+  return band + lift;
+};
+
+/** Raises the captions clear of a map's timeline band while one is up (lowerThird sits 16% from the bottom). */
+const LiftAbove: React.FC<{windows: MutedWindow[]; children: React.ReactNode}> = ({windows, children}) => {
+  const {fps, width, height} = useVideoConfig();
+  const sec = useCurrentFrame() / fps;
+  const need = Math.max(0, timelineBandFromBottom(width, height) + Math.round(height * 0.015) - height * 0.16);
+  const k = need > 0 ? 1 - muteOpacity(sec, windows, 0.3) : 0;
+  return k > 0 ? <AbsoluteFill style={{transform: `translateY(${-need * k}px)`}}>{children}</AbsoluteFill> : <>{children}</>;
 };
 
 const themeFor = (m: ResolvedManifest, part: Part): Theme => (part.accent ? {...m.theme, accent: part.accent} : m.theme);
@@ -55,6 +85,30 @@ export const HistoryVideo: React.FC<HistoryVideoProps> = ({resolved}) => {
   const duckAt = (frame: number) => duckEnv[Math.min(total - 1, Math.max(0, frame))] ?? 1;
   const overlap = Math.max(0, secToFrames(m.crossfadeSeconds, fps));
   const hasShots = m.shots.length > 0;
+  // Absolute seconds while a full-frame overlay owns the screen: captions and name labels stand down.
+  const fullFrame = useMemo<MutedWindow[]>(
+    () => m.overlays.filter(isFullFrameOverlay).map((c) => ({from: c.atSec, to: c.atSec + c.durationInSeconds})),
+    [m.overlays],
+  );
+  // While a map shows its timeline band, the bottom of the frame belongs to the band.
+  const bandWindows = useMemo<MutedWindow[]>(
+    () => m.maps.filter((c) => c.timeline).map((c) => ({from: c.atSec, to: c.atSec + c.durationInSeconds})),
+    [m.maps],
+  );
+  // A portrait card already names the person on screen, and shares the name label's corner.
+  const portraitWindows = useMemo<MutedWindow[]>(
+    () => m.overlays.filter((c) => c.type === 'portrait').map((c) => ({from: c.atSec, to: c.atSec + c.durationInSeconds})),
+    [m.overlays],
+  );
+  const local = (ws: MutedWindow[], blockStart: number): MutedWindow[] =>
+    ws.map((w) => ({from: w.from - blockStart / fps, to: w.to - blockStart / fps}));
+  const mutedFor = (blockStart: number) => local(fullFrame, blockStart);
+  const overlaysByZ = useMemo(
+    () => m.overlays
+      .map((cue, i) => ({cue, i}))
+      .sort((a, b) => OVERLAY_Z_ORDER.indexOf(a.cue.type) - OVERLAY_Z_ORDER.indexOf(b.cue.type) || a.i - b.i),
+    [m.overlays],
+  );
 
   const renderBlock = (block: Block, i: number) => {
     // A block crossfades in by starting `overlap` frames early over the block beneath it.
@@ -121,10 +175,26 @@ export const HistoryVideo: React.FC<HistoryVideoProps> = ({resolved}) => {
         )),
       )}
 
+      {/* Maps: above stills and cutaways, below overlays, labels and captions. */}
+      {m.maps.map((cue, i) => (
+        <Sequence key={`map-${i}`} from={secToFrames(cue.atSec, fps)} durationInFrames={Math.max(1, secToFrames(cue.durationInSeconds, fps))} name={`map ${cue.name ?? i}`}>
+          <MapLayer cue={cue} theme={m.theme} />
+        </Sequence>
+      ))}
+
+      {/* Documentary overlays: full-frame devices at the bottom, the small side devices on top. */}
+      {overlaysByZ.map(({cue, i}) => (
+        <Sequence key={`overlay-${i}`} from={secToFrames(cue.atSec, fps)} durationInFrames={Math.max(1, secToFrames(cue.durationInSeconds, fps))} name={`${cue.type} ${i}`}>
+          <OverlayView cue={cue} theme={m.theme} />
+        </Sequence>
+      ))}
+
       {blocks.map((block, i) =>
         block.kind === 'segment' && block.segment.nameLabel ? (
           <Sequence key={`name-${i}`} from={block.start} durationInFrames={block.duration} name="name label">
-            <NameLabel name={block.segment.nameLabel} accent={themeFor(m, block.part).accent} />
+            <Muted windows={local([...fullFrame, ...bandWindows, ...portraitWindows], block.start)}>
+              <NameLabel name={block.segment.nameLabel} accent={themeFor(m, block.part).accent} />
+            </Muted>
           </Sequence>
         ) : null,
       )}
@@ -132,7 +202,9 @@ export const HistoryVideo: React.FC<HistoryVideoProps> = ({resolved}) => {
       {blocks.map((block, i) =>
         block.kind === 'segment' && block.segment.captionStyle !== 'none' && block.segment.words.length > 0 ? (
           <Sequence key={`captions-${i}`} from={block.start} durationInFrames={block.duration} name="captions">
-            <HistoryCaptions words={block.segment.words} theme={themeFor(m, block.part)} style={block.segment.captionStyle} />
+            <LiftAbove windows={local(bandWindows, block.start)}>
+              <HistoryCaptions words={block.segment.words} theme={themeFor(m, block.part)} style={block.segment.captionStyle} mutedWindows={mutedFor(block.start)} />
+            </LiftAbove>
           </Sequence>
         ) : null,
       )}

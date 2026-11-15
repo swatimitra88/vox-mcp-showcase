@@ -1,4 +1,6 @@
 import {z} from 'zod';
+import {mapCueBodySchema, mapCueSchema} from './maps';
+import {overlayCueBodySchema, overlayCueSchema} from './overlays';
 import {CAPTION_SETS, CAPTION_STYLES, INTRO_STYLES, MOTIONS} from './types';
 
 // Input format for the History composition. Most fields are optional; lib/metadata.ts resolves
@@ -17,6 +19,24 @@ const unit = z.number().min(0).max(1);
 
 const wordSchema = z.object({text: z.string(), startSec: sec, endSec: sec});
 
+/**
+ * Timing for a map or overlay placed INSIDE a segment (relative to that segment's start):
+ * - atText: starts when this phrase is spoken (matched against the segment's words, case/punctuation-insensitive),
+ *   shifted by offsetSec (negative = lead in early). Otherwise atSec (default 0).
+ * - untilText: ends when this phrase finishes. Otherwise durationInSeconds, otherwise the end of the segment.
+ */
+export const segmentCueTiming = {
+  atSec: sec.optional(),
+  atText: z.string().min(1).optional(),
+  offsetSec: z.number().optional(),
+  untilText: z.string().min(1).optional(),
+  durationInSeconds: z.number().positive().optional(),
+};
+const segmentMapSchema = mapCueBodySchema.extend(segmentCueTiming);
+const segmentOverlaySchema = z.intersection(z.object(segmentCueTiming), overlayCueBodySchema);
+export type SegmentMapInput = z.infer<typeof segmentMapSchema>;
+export type SegmentOverlayInput = z.infer<typeof segmentOverlaySchema>;
+
 const segmentSchema = z
   .object({
     /** What was narrated (metadata only). */
@@ -32,6 +52,9 @@ const segmentSchema = z
     captionStyle: z.enum(CAPTION_STYLES).optional(),
     motion: z.enum(MOTIONS).optional(),
     nameLabel: z.string().optional(),
+    /** Animated maps and documentary overlays timed against this segment (see segmentCueTiming). */
+    maps: z.array(segmentMapSchema).optional(),
+    overlays: z.array(segmentOverlaySchema).optional(),
   })
   .refine((s) => s.durationInSeconds !== undefined || !!s.audio, {
     message: 'a segment needs durationInSeconds or audio',
@@ -113,6 +136,9 @@ export const historyManifestSchema = z.object({
   duckMusic: z.boolean().optional(),
   sfx: z.array(sfxSchema).optional(),
   shots: z.array(shotSchema).optional(),
+  /** Maps and overlays at absolute times (seconds from the start of the video). */
+  maps: z.array(mapCueSchema).optional(),
+  overlays: z.array(overlayCueSchema).optional(),
   parts: z.array(partSchema).min(1),
   chapterLabel: z.string().optional(),
   showChapterNumbers: z.boolean().optional(),

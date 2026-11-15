@@ -10,6 +10,20 @@ type CaptionProps = {
   style: CaptionStyle;
 };
 
+/** Seconds, in the captions' own (segment-local) clock, while a full-frame overlay owns the screen. */
+export type MutedWindow = {from: number; to: number};
+
+/** 1 = fully visible, 0 = hidden: fades over `fade` seconds outside each window instead of cutting. */
+export const muteOpacity = (sec: number, windows: MutedWindow[], fade = 0.25): number => {
+  let o = 1;
+  for (const w of windows) {
+    if (sec >= w.from && sec < w.to) return 0;
+    if (sec < w.from) o = Math.min(o, (w.from - sec) / fade);
+    else o = Math.min(o, (sec - w.to) / fade);
+  }
+  return Math.max(0, Math.min(1, o));
+};
+
 const findActive = (words: Word[], sec: number): number => {
   for (let i = words.length - 1; i >= 0; i--) {
     if (sec >= words[i].startSec) return i;
@@ -462,7 +476,27 @@ const OneWord: React.FC<CaptionProps> = ({words, theme}) => {
   );
 };
 
-export const HistoryCaptions: React.FC<CaptionProps> = (props) => {
+export const HistoryCaptions: React.FC<CaptionProps & {mutedWindows?: MutedWindow[]}> = ({mutedWindows, ...rest}) => {
+  // A full-frame overlay owns the screen while it is up: the caption stands down instead of landing on
+  // the tree's dates or repeating a quote's words. Done once here rather than in each of the ten styles.
+  const frame = useCurrentFrame();
+  const {fps} = useVideoConfig();
+  const sec = frame / fps;
+  const windows = mutedWindows ?? [];
+  // When a window closes, words already spoken under it must not flash back as a stale page.
+  const closed = windows.filter((w) => w.to <= sec).map((w) => w.to);
+  const resumeAt = closed.length ? Math.max(...closed) : null;
+  const words = React.useMemo(
+    () => (resumeAt === null ? rest.words : rest.words.filter((w) => w.endSec > resumeAt)),
+    [rest.words, resumeAt],
+  );
+  const opacity = muteOpacity(sec, windows);
+  if (opacity <= 0 || words.length === 0) return null;
+  const props: CaptionProps = {...rest, words};
+  return <AbsoluteFill style={{opacity}}>{renderStyle(props)}</AbsoluteFill>;
+};
+
+const renderStyle = (props: CaptionProps): React.ReactNode => {
   switch (props.style) {
     case 'karaoke':
       return <Karaoke {...props} />;

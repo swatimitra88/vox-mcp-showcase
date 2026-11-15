@@ -1,6 +1,6 @@
 import React from 'react';
 import {Composition} from 'remotion';
-import {historyDemoManifest, historyNeutralManifest} from './history/demo';
+import {historyDemoManifest, historyNeutralManifest, historyShowcaseManifest} from './history/demo';
 import {HistoryVideo} from './history/HistoryVideo';
 import {calculateHistoryMetadata} from './history/metadata';
 import {historyPropsSchema} from './history/schema';
@@ -53,6 +53,7 @@ export const RemotionRoot: React.FC = () => {
       <Composition id="NarratedDemo" defaultProps={demoProps} {...shared} />
       <Composition id="History" defaultProps={{manifest: historyNeutralManifest}} {...historyShared} />
       <Composition id="HistoryDemo" defaultProps={{manifest: historyDemoManifest}} {...historyShared} />
+      <Composition id="HistoryShowcase" defaultProps={{manifest: historyShowcaseManifest}} {...historyShared} />
     </>
   );
 };
