@@ -637,6 +637,30 @@ def register_remotion_tools(mcp, *, load_config, get_output_dir, get_el_client,
         lowerThird, oneWord, none. Motions: zoomIn, zoomOut, panLeft, panRight, driftUp, driftDown, hold.
         Optional: chapterLabel, showChapterNumbers, transitionSfx (null = silent), crossfadeSeconds,
         segmentPadSeconds, padSeconds per segment, duckMusic, accent per part, shots, videoTracks.
+        Silent segment: {"durationInSeconds": 5, "image": "x.jpg", "overlays": [...]} (no text/audio).
+
+        Maps and documentary overlays go in a segment's "maps" / "overlays" lists, timed against it:
+        "atText": "a phrase" starts the cue when that phrase is spoken (checked before any credits are
+        spent), "offsetSec": -0.3 leads it in; or "atSec" (seconds into the segment, default 0). It ends
+        at "untilText", after "durationInSeconds", or at the segment's end. Top-level "maps"/"overlays"
+        use absolute "atSec" + "durationInSeconds" instead.
+          Map: {"camera": {"from": {"lon": 19, "lat": 37, "span": 30}, "to": {...}}, "entry": "circleReveal",
+                "routes": [{"id": "r", "points": [[12.3, 41.7], [29.9, 31.2]], "drawFromSec": 0.3,
+                            "drawToSec": 2.5, "traveller": {"icon": "ship"}}],
+                "pins": [{"lon": 29.9, "lat": 31.2, "label": "Alexandria", "routeId": "r"}],
+                "labels": [{"lon": 19, "lat": 34, "text": "MEDITERRANEAN SEA", "kind": "sea"}],
+                "callouts", "portraits", "titles", "timeline": {"from": -100, "to": 50, "ticks": [...]}}
+            span = degrees of longitude across the frame. Without "basemap" it uses the bundled Natural
+            Earth relief (Europe, Africa, Middle East, western Asia: lon -30..90, lat -45..48); elsewhere
+            give "basemap": {"src": "x.jpg", "bounds": {"lonMin", "lonMax", "latMin", "latMax"}} (equirectangular).
+            Travellers: ship, camel, bactrian, or any emoji.
+          Overlay "type": date {text, note, style panel|stamp} · stat {from, to, format int|percent|money_b,
+            label, position center|lowerLeft|upperRight} · portrait {image, name, dates, side} · quote {lines,
+            attribution, kind quote|title|stat|name|receipt|corner} · document {src, highlights:[{x,y,w,h}]} ·
+            rate {kicker, rate, line} · tree {title, nodes:[{id, name, dates, image|initials, row, col,
+            queenOf}], edges:[{from, to, label, dashed}], callout} · board {title, squares:[{name, note,
+            image|initials, blank, emphasis}]} · thenNow {then, now: {image, caption, label, shape coin|ledger,
+            hero, rows}}. Full-screen ones (tree, board, thenNow, rate, document, quote) hide the captions.
 
         Args:
             project_path: Path to the project JSON file.
@@ -687,8 +711,9 @@ def register_remotion_tools(mcp, *, load_config, get_output_dir, get_el_client,
         # Check the finished manifest against the composition's own schema before any credits are spent.
         placeholder = {slot: (Path("narration.mp3"), []) for _, slots in by_key.values() for slot in slots}
         try:
-            draft = hp.build_manifest(project, base, Path("."), placeholder, None, dry=True)
-        except (hp.ProjectError, ValueError, KeyError, TypeError, OSError) as e:
+            draft = hp.build_manifest(project, base, Path("."), placeholder, None, dry=True,
+                                       default_basemap_dir=remotion_dir / "public" / "history" / "maps")
+        except (hp.ProjectError, ValueError, KeyError, TypeError, OSError, RuntimeError) as e:
             return f"Project has problems (nothing was spent):\n  • {e}"
         issues = hp.schema_issues(remotion_dir, draft)
         if issues:
@@ -724,7 +749,8 @@ def register_remotion_tools(mcp, *, load_config, get_output_dir, get_el_client,
                         for slot in futures[fut]:
                             narration[slot] = (mp3, words)
             manifest = hp.build_manifest(project, base, job_dir / "public", narration,
-                                         remotion_dir / "public" / "history" / "ding.mp3")
+                                         remotion_dir / "public" / "history" / "ding.mp3",
+                                         default_basemap_dir=remotion_dir / "public" / "history" / "maps")
         except Exception as e:
             shutil.rmtree(job_dir, ignore_errors=True)
             return (f"Could not prepare the History video: {e}\n"

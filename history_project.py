@@ -15,6 +15,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import unicodedata
 from pathlib import Path
 
 CAPTION_STYLES = ("karaoke", "popWord", "typewriter", "cinematic", "slideUp", "highlightBox",
@@ -34,6 +35,7 @@ CONVERT_IMAGE_EXTS = {".heic", ".heif", ".tif", ".tiff"}
 AUDIO_EXTS = {".mp3", ".wav", ".m4a", ".aac", ".ogg", ".flac"}
 VIDEO_EXTS = {".mp4", ".mov", ".m4v", ".webm"}
 HEX_RE = re.compile(r"#[0-9a-fA-F]{6}")
+TRIMMED_TTS = ["\0trimmed-tts"]  # sentinel: a narrated segment whose word times are unknown before narration
 
 # Manifest keys copied through unchanged (validated by the composition's schema).
 PASSTHROUGH_KEYS = (
@@ -49,6 +51,98 @@ PART_PASSTHROUGH = ("title", "introStyle", "introDurationInSeconds", "accent")
 
 class ProjectError(ValueError):
     pass
+
+
+# ── maps & documentary overlays ─────────────────────────────────────────────
+# Asset fields inside cues; mirrors vox-remotion src/history/maps.ts and overlays.ts (overlayAssetPaths).
+# "a.b" walks objects, "a[].b" walks every item of a list.
+MAP_ASSET_PATHS = ("basemap.src", "basemap.detail.src", "portraits[].image")
+OVERLAY_TYPES = ("date", "stat", "document", "portrait", "tree", "board", "thenNow", "rate", "quote")
+OVERLAY_ASSET_PATHS = {
+    "document": ("src",),
+    "portrait": ("image",),
+    "tree": ("background", "nodes[].image"),
+    "board": ("background", "squares[].image"),
+    "thenNow": ("then.image", "now.image"),
+}
+SEGMENT_CUE_TIMING = ("atSec", "atText", "untilText", "durationInSeconds", "offsetSec")
+# Likely typos of timing keys: zod drops unknown keys, so these would silently time the cue to the whole segment.
+TIMING_TYPOS = {"duration": "durationInSeconds", "durationsec": "durationInSeconds", "start": "atSec",
+                "startsec": "atSec", "at": "atSec", "until": "untilText", "end": "untilText", "offset": "offsetSec",
+                "text": "atText", "phrase": "atText", "attext": "atText", "untiltext": "untilText",
+                "atsec": "atSec", "offsetsec": "offsetSec", "durationinseconds": "durationInSeconds"}
+
+
+def _cue_paths(kind: str, cue: dict) -> tuple[str, ...]:
+    return MAP_ASSET_PATHS if kind == "map" else OVERLAY_ASSET_PATHS.get(cue.get("type"), ())
+
+
+def _walk(obj, spec: str, fn, where: str):
+    """Call fn(where, value) for every value at spec; replace it with the return value (None = keep)."""
+    head, _, rest = spec.partition(".")
+    many = head.endswith("[]")
+    key = head[:-2] if many else head
+    if not isinstance(obj, dict) or key not in obj or obj[key] is None:
+        return
+    if many:
+        if isinstance(obj[key], list):
+            for i, item in enumerate(obj[key]):
+                if rest:
+                    _walk(item, rest, fn, f"{where}.{key}[{i}]")
+    elif rest:
+        _walk(obj[key], rest, fn, f"{where}.{key}")
+    else:
+        new = fn(f"{where}.{key}", obj[key])
+        if new is not None:
+            obj[key] = new
+
+
+def cue_assets(kind: str, cue: dict, where: str = "") -> list[tuple[str, str]]:
+    """(where, path) for every asset a map/overlay cue references."""
+    found: list[tuple[str, str]] = []
+    for spec in _cue_paths(kind, cue):
+        _walk(cue, spec, lambda w, v: found.append((w, v)), where)
+    return found
+
+
+def rewrite_cue_assets(kind: str, cue: dict, fn) -> dict:
+    """Deep copy of the cue with every asset path replaced by fn(path)."""
+    out = json.loads(json.dumps(cue))
+    for spec in _cue_paths(kind, out):
+        _walk(out, spec, lambda _w, v: fn(v) if isinstance(v, str) and v else None, "")
+    return out
+
+
+def phrase_tokens(text: str) -> list[str]:
+    """Same tokenising as vox-remotion metadata.ts `tokens`: lowercase NFC runs of letters, combining
+    marks and digits (marks stay inside the token, so Devanagari matras don't split words)."""
+    out, cur = [], []
+    for ch in unicodedata.normalize("NFC", text).lower():
+        if unicodedata.category(ch)[0] in "LMN":
+            cur.append(ch)
+        elif cur:
+            out.append("".join(cur))
+            cur = []
+    if cur:
+        out.append("".join(cur))
+    return out
+
+
+def find_phrase(tokens: list[str], phrase: str, start: int = 0) -> int | None:
+    """Token index where the phrase first occurs at or after `start`, or None."""
+    want = phrase_tokens(phrase)
+    if not want:
+        return None
+    for i in range(start, len(tokens) - len(want) + 1):
+        if tokens[i:i + len(want)] == want:
+            return i
+    return None
+
+
+def strip_audio_tags(text: str) -> str:
+    """v3 audio tags like [whispers] are not spoken, so they are not in the captions. Mirrors
+    words_from_alignment: an unclosed '[' drops everything after it."""
+    return re.sub(r"\[[^\]]*(\]|$)", " ", text)
 
 
 # ── loading & validation ────────────────────────────────────────────────────
@@ -105,6 +199,77 @@ def validate_project(project: dict, base: Path) -> list[str]:
     def check_nonneg(where: str, value, positive=False):
         if value is not None and (not _is_num(value) or value < 0 or (positive and value == 0)):
             err(where, "must be a positive number" if positive else "must be a number ≥ 0")
+
+    def check_cue(where: str, kind: str, cue, spoken: list[str] | None):
+        """spoken = the segment's caption tokens (None = a top-level cue with absolute times)."""
+        if not isinstance(cue, dict):
+            err(where, "must be an object")
+            return
+        if kind == "overlay":
+            if cue.get("type") not in OVERLAY_TYPES:
+                err(f"{where}.type", f"must be one of {', '.join(OVERLAY_TYPES)}")
+                return
+        for w, path in cue_assets(kind, cue, where):
+            check_file(w, path, WEB_IMAGE_EXTS | CONVERT_IMAGE_EXTS, "image")
+        for key in cue:
+            fix = TIMING_TYPOS.get(key.lower()) if key not in SEGMENT_CUE_TIMING else None
+            if fix and fix not in cue and not (kind == "overlay" and key == "text" and cue.get("type") == "date"):
+                err(f"{where}.{key}", f"unknown key — did you mean '{fix}'?")
+        if spoken is None:
+            check_nonneg(f"{where}.atSec", cue.get("atSec") if "atSec" in cue else -1)
+            check_nonneg(f"{where}.durationInSeconds",
+                         cue.get("durationInSeconds") if "durationInSeconds" in cue else 0, positive=True)
+            for k in ("atText", "untilText", "offsetSec"):
+                if k in cue:
+                    err(f"{where}.{k}", "only works on cues inside a segment (top-level cues use absolute atSec)")
+            return
+        check_nonneg(f"{where}.atSec", cue.get("atSec"))
+        check_nonneg(f"{where}.durationInSeconds", cue.get("durationInSeconds"), positive=True)
+        if cue.get("offsetSec") is not None and not _is_num(cue["offsetSec"]):
+            err(f"{where}.offsetSec", "must be a number of seconds (negative = earlier)")
+        at_index = 0
+        for k in ("atText", "untilText"):
+            if k not in cue:
+                continue
+            if not (isinstance(cue[k], str) and phrase_tokens(cue[k])):
+                err(f"{where}.{k}", "must be a phrase from this segment's narration")
+            elif spoken == TRIMMED_TTS:
+                err(f"{where}.{k}", "can't be checked on a narrated segment trimmed with audioStartSec/audioEndSec "
+                                    "(word times only exist after narration); use atSec instead")
+            elif not spoken:
+                err(f"{where}.{k}", "this segment has no captions to match: use atSec, or give its audio a 'transcript'")
+            else:
+                hit = find_phrase(spoken, cue[k], at_index if k == "untilText" else 0)
+                if hit is None:
+                    err(f"{where}.{k}", f"'{cue[k]}' is not in this segment's narration"
+                                        + (" after the atText phrase" if k == "untilText" and "atText" in cue
+                                           and find_phrase(spoken, cue[k]) is not None else ""))
+                elif k == "atText":
+                    at_index = hit
+
+    def segment_spoken_tokens(seg: dict, base: Path):
+        """The caption tokens the composition will match phrases against (TRIMMED_TTS when unknowable)."""
+        if not seg.get("audio"):
+            text = seg.get("text")
+            if not isinstance(text, str):
+                return []
+            if seg.get("audioStartSec") is not None or seg.get("audioEndSec") is not None:
+                return TRIMMED_TTS
+            return phrase_tokens(strip_audio_tags(sanitize_text(text)))
+        # Same source as build_manifest: explicit words, else the transcript.
+        words = seg.get("words") or None
+        try:
+            if words is None and seg.get("transcript"):
+                data = json.loads(resolve_path(seg["transcript"], base).read_text())
+                words = words_from_transcript(data) if isinstance(data, dict) else None
+            if not isinstance(words, list):
+                return []
+            words = window_words(words, seg.get("audioStartSec"), seg.get("audioEndSec"))
+            # Same normalisation as the composition's cleanWords: trimmed, non-empty, in time order.
+            words = sorted((w for w in words if str(w.get("text", "")).strip()), key=lambda w: float(w["startSec"]))
+        except (ValueError, TypeError, KeyError, AttributeError, OSError):
+            return []
+        return [t for w in words for t in phrase_tokens(str(w.get("text", "")))]
 
     check_enum("format", project.get("format"), FORMATS)
     check_enum("defaultCaptionStyle", project.get("defaultCaptionStyle"), CAPTION_STYLES)
@@ -218,8 +383,11 @@ def validate_project(project: dict, base: Path) -> list[str]:
                             isinstance(w, dict) and isinstance(w.get("text"), str)
                             and _is_num(w.get("startSec")) and _is_num(w.get("endSec")) for w in words):
                         err(f"{sw}.words", "must be a list of {\"text\", \"startSec\", \"endSec\"} (seconds into the audio file)")
+            elif text is None and seg.get("durationInSeconds") is not None:
+                if seg.get("transcript") or seg.get("words"):
+                    err(sw, "'transcript'/'words' only apply to segments with an 'audio' file")
             elif not (isinstance(text, str) and sanitize_text(text)):
-                err(sw, "needs narration 'text' or an 'audio' file")
+                err(sw, "needs narration 'text', an 'audio' file, or durationInSeconds for a silent segment")
             elif seg.get("transcript") or seg.get("words"):
                 err(sw, "'transcript'/'words' only apply to segments with an 'audio' file")
             if seg.get("image"):
@@ -227,7 +395,31 @@ def validate_project(project: dict, base: Path) -> list[str]:
             check_enum(f"{sw}.captionStyle", seg.get("captionStyle"), CAPTION_STYLES)
             check_enum(f"{sw}.motion", seg.get("motion"), MOTIONS)
             check_nonneg(f"{sw}.padSeconds", seg.get("padSeconds"))
+            check_nonneg(f"{sw}.audioStartSec", seg.get("audioStartSec"))
+            check_nonneg(f"{sw}.audioEndSec", seg.get("audioEndSec"))
+            if isinstance(text, str) and not audio and text.count("[") > text.count("]"):
+                err(f"{sw}.text", "has an unclosed audio tag '[' — everything after it would be left out of the captions")
             check_nonneg(f"{sw}.durationInSeconds", seg.get("durationInSeconds"), positive=True)
+            if seg.get("maps") is not None or seg.get("overlays") is not None:
+                spoken = segment_spoken_tokens(seg, base)
+                for kind, key in (("map", "maps"), ("overlay", "overlays")):
+                    cues = seg.get(key)
+                    if cues is None:
+                        continue
+                    if not isinstance(cues, list):
+                        err(f"{sw}.{key}", "must be a list")
+                        continue
+                    for ci, cue in enumerate(cues):
+                        check_cue(f"{sw}.{key}[{ci}]", kind, cue, spoken)
+    for kind, key in (("map", "maps"), ("overlay", "overlays")):
+        cues = project.get(key)
+        if cues is None:
+            continue
+        if not isinstance(cues, list):
+            err(key, "must be a list")
+            continue
+        for ci, cue in enumerate(cues):
+            check_cue(f"{key}[{ci}]", kind, cue, None)
     return errors
 
 
@@ -375,7 +567,9 @@ def narrate(get_el_client, text: str, voice_id: str, model_id: str, settings: di
     audio_b64 = getattr(resp, "audio_base_64", None) or getattr(resp, "audio_base64", None)
     if not audio_b64:
         raise RuntimeError("ElevenLabs returned no audio")
-    align = resp.normalized_alignment or resp.alignment
+    # The alignment of the characters we sent, so captions say "1453" and match the pre-spend phrase
+    # checks; normalized_alignment spells numbers out ("fourteen fifty-three").
+    align = resp.alignment or resp.normalized_alignment
     get = (lambda n: align.get(n)) if isinstance(align, dict) else (lambda n: getattr(align, n, None))
     alignment = {n: list(get(n) or []) for n in
                  ("characters", "character_start_times_seconds", "character_end_times_seconds")} if align else {}
@@ -425,13 +619,13 @@ def text_segments(project: dict) -> list[tuple[int, int, str]]:
     out = []
     for pi, part in enumerate(project["parts"]):
         for si, seg in enumerate(part["segments"]):
-            if not seg.get("audio"):
+            if not seg.get("audio") and seg.get("text") is not None:
                 out.append((pi, si, sanitize_text(seg["text"])))
     return out
 
 
 def build_manifest(project: dict, base: Path, public: Path, narration: dict, default_sfx: Path | None,
-                   dry: bool = False) -> dict:
+                   dry: bool = False, default_basemap_dir: Path | None = None) -> dict:
     """narration: {(pi, si): (mp3 path, words)} for TTS segments. Returns the History manifest.
     dry=True copies nothing (placeholder paths), for validating the manifest before spending credits."""
     assets = AssetCopier(public, base, dry)
@@ -453,6 +647,20 @@ def build_manifest(project: dict, base: Path, public: Path, narration: dict, def
         m["sfx"] = [{**cue, "src": assets.add(cue["src"], "sfx")} for cue in project["sfx"]]
     if project.get("shots"):
         m["shots"] = [{**s, "src": assets.add(s["src"], "shots")} for s in project["shots"]]
+    needs_basemap = False
+
+    def cues(kind: str, items) -> list[dict]:
+        nonlocal needs_basemap
+        out = []
+        for cue in items or []:
+            if kind == "map" and not cue.get("basemap"):
+                needs_basemap = True
+            out.append(rewrite_cue_assets(kind, cue, lambda v: assets.add(v, "overlays" if kind == "overlay" else "maps")))
+        return out
+
+    for kind, key in (("map", "maps"), ("overlay", "overlays")):
+        if project.get(key):
+            m[key] = cues(kind, project[key])
     parts = []
     for pi, part in enumerate(project["parts"]):
         p = {k: part[k] for k in PART_PASSTHROUGH if k in part}
@@ -474,14 +682,29 @@ def build_manifest(project: dict, base: Path, public: Path, narration: dict, def
                     if seg.get("transcript") else [])
                 if words:
                     s["words"] = window_words(words, seg.get("audioStartSec"), seg.get("audioEndSec"))
+            elif seg.get("text") is None:
+                s["audio"] = None  # silent segment: plays for durationInSeconds
             else:
                 mp3, words = narration[(pi, si)]
                 s["audio"] = assets.add(str(mp3), "audio")
                 s["words"] = window_words(words, seg.get("audioStartSec"), seg.get("audioEndSec"))
+            for kind, key in (("map", "maps"), ("overlay", "overlays")):
+                if seg.get(key):
+                    s[key] = cues(kind, seg[key])
             segs.append(s)
         p["segments"] = segs
         parts.append(p)
     m["parts"] = parts
+    if needs_basemap:
+        # A map cue without its own basemap uses vox-remotion's bundled Natural Earth relief.
+        if not (default_basemap_dir and (default_basemap_dir / "relief.jpg").is_file()):
+            raise RuntimeError("vox-remotion's bundled map (public/history/maps/relief.jpg) is missing; "
+                               "update vox-remotion or give each map cue its own basemap")
+    if needs_basemap and not dry:
+        (public / "history" / "maps").mkdir(parents=True, exist_ok=True)
+        for f in default_basemap_dir.iterdir():
+            if f.is_file() and f.suffix.lower() in WEB_IMAGE_EXTS:
+                shutil.copy2(f, public / "history" / "maps" / f.name)
     return m
 
 
