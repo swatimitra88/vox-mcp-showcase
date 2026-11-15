@@ -196,6 +196,7 @@ Generate thunderstorm at night
 | `audio_from_folder` | List audio files in a folder to feed into video creation |
 | `create_video` | Combine images + audio into an MP4 with transitions |
 | `render_remotion` | Narration + images + word-highlighted captions → MP4 via Remotion (background job) |
+| `render_history` | History-documentary video (chapter cards, 10 caption styles, archival look) from a project file |
 | `render_remotion_status` | Progress, time left, or the error for a Remotion render |
 | `cancel_remotion_render` | Stop a running Remotion render |
 | `generate_sound_effect` | Ambient / background audio |
@@ -364,6 +365,32 @@ cd vox-remotion && npm install
 This needs Node.js (`brew install node`). The tool finds Homebrew's Node even when Claude Desktop launches the server without your shell `PATH`. If you keep the project somewhere else, set `"remotion_dir"` in `config.json`.
 
 Job files (props, log, status) are kept in `<output folder>/remotion_jobs/<job id>/`. The copied assets are deleted after a successful render.
+
+### History documentaries (`render_history`)
+
+`render_history` makes a history-style documentary from a project file. You get:
+- chapter cards (epic, chapter or minimal);
+- Ken Burns images with crossfades, and an archival sepia and grain look;
+- 10 caption styles, which can rotate automatically;
+- name labels and an end card with a subscribe button;
+- music that ducks under the narration, plus sound effects.
+
+```json
+{
+  "title": "The Fall of Rome", "format": "landscape", "voice": "Rachel", "model": "multilingual",
+  "captionSet": "documentary", "music": "music.mp3",
+  "outro": {"title": "To be continued…", "subtitle": "Part II tomorrow", "button": "SUBSCRIBE"},
+  "parts": [{"title": "The Golden Age", "introStyle": "epic", "segments": [
+    {"text": "Two thousand years ago, Rome ruled the known world.", "image": "forum.jpg", "nameLabel": "Augustus"},
+    {"audio": "my_take.mp3", "transcript": "my_take.transcript.json", "image": "map.png"}
+  ]}]
+}
+```
+
+- **Text segments** are narrated with ElevenLabs text-to-speech *with timestamps*, which gives word-perfect captions without a separate speech-to-text step. **This costs ElevenLabs credits per character.** Each line is cached in `<output folder>/history_tts_cache/`, so re-rendering or changing images and styles never pays twice.
+- **Audio segments** use your own recording. You can add an ElevenLabs transcript for captions. They're free.
+- **Run with `dry_run=True` first.** It checks the whole project and reports how many characters would be billed, without spending anything. Problems such as a missing image, an unknown style or a bad colour are caught before any credits are used.
+- Paths can be absolute, start with `~`, or be relative to the project file. The full format is in the tool's description.
 
 ---
 

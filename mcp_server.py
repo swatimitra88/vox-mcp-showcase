@@ -2517,7 +2517,8 @@ def status() -> str:
 
 from remotion_tools import register_remotion_tools
 
-register_remotion_tools(mcp, load_config=load_config, get_output_dir=get_output_dir, get_el_client=get_el_client)
+register_remotion_tools(mcp, load_config=load_config, get_output_dir=get_output_dir, get_el_client=get_el_client,
+                        resolve_voice=resolve_voice, resolve_settings=_resolve_settings)
 
 
 if __name__ == "__main__":

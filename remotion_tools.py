@@ -4,7 +4,7 @@ Remotion video rendering for vox-mcp.
 Renders run in the vox-remotion project (vox-remotion) as background
 jobs, because a render takes roughly 2-3x the narration length and would outlive any MCP call.
 
-Tools: render_remotion, render_remotion_status, cancel_remotion_render.
+Tools: render_remotion, render_history, render_remotion_status, cancel_remotion_render.
 Registered from mcp_server.py via register_remotion_tools(). This file is also the job runner:
     python remotion_tools.py --run-job <job_dir>
 """
@@ -18,6 +18,7 @@ import subprocess
 import sys
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from pathlib import Path
 
@@ -286,7 +287,8 @@ def _run_job(job_dir: Path) -> None:
 
 # ── MCP tools ────────────────────────────────────────────────────────────────
 
-def register_remotion_tools(mcp, *, load_config, get_output_dir, get_el_client) -> None:
+def register_remotion_tools(mcp, *, load_config, get_output_dir, get_el_client,
+                            resolve_voice=None, resolve_settings=None) -> None:
 
     def jobs_root() -> Path:
         root = get_output_dir() / JOBS_DIRNAME
@@ -336,7 +338,7 @@ def register_remotion_tools(mcp, *, load_config, get_output_dir, get_el_client) 
         lines = [f"Job {job_dir.name}: {state.upper()}", f"  Output: {job.get('output', '?')}"]
         now = time.time()
         if state == "preparing":
-            lines.append("  Preparing assets (copying images, transcribing)…")
+            lines.append("  Preparing assets (narrating, copying images, transcribing)…")
         elif state in ("starting", "running"):
             elapsed = now - s.get("started_at", s.get("created_at", now))
             prog = _progress(job_dir)
@@ -355,6 +357,71 @@ def register_remotion_tools(mcp, *, load_config, get_output_dir, get_el_client) 
             lines.append(f"  Error:\n    " + (s.get("error") or "unknown").replace("\n", "\n    "))
             lines.append(f"  Full log: {job_dir / 'render.log'}")
         return "\n".join(lines)
+
+    def check_setup() -> tuple[Path | None, str | None, str | None]:
+        remotion_dir = Path(load_config().get("remotion_dir", DEFAULT_REMOTION_DIR)).expanduser()
+        if not (remotion_dir / "package.json").is_file():
+            return None, None, (f"vox-remotion project not found at {remotion_dir}.\n"
+                                f"Clone it: git clone <vox-remotion-repo-url> {remotion_dir}\n"
+                                "or set \"remotion_dir\" in config.json.")
+        if not (remotion_dir / CLI_JS).is_file():
+            return None, None, f"Remotion is not installed in {remotion_dir}. Run: cd {remotion_dir} && npm install"
+        node = _find_node()
+        if not node:
+            return None, None, "Node.js not found. Install it with: brew install node"
+        return remotion_dir, node, None
+
+    def prepare_output(output_path, stem: str) -> tuple[str | None, Path | None, str | None]:
+        job_id = f"{datetime.now():%Y%m%d-%H%M%S}-{uuid.uuid4().hex[:4]}"
+        out = _resolve_output(output_path, get_output_dir(), f"{stem}_{job_id}.mp4")
+        try:
+            out.parent.mkdir(parents=True, exist_ok=True)
+        except OSError as e:
+            return None, None, f"Cannot create the output folder {out.parent}: {e}"
+        if not os.access(out.parent, os.W_OK):
+            return None, None, f"Output folder is not writable: {out.parent}"
+        return job_id, out, None
+
+    def claim_job(job_id: str) -> tuple[Path | None, str | None]:
+        # One render at a time, also across server instances (Claude Desktop and Claude Code share the
+        # jobs folder): check and claim under a file lock, and mark the job active before slow preparation.
+        job_dir = jobs_root() / job_id
+        with open(jobs_root() / ".lock", "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            running = active_job()
+            if running:
+                return None, "A render is already running — wait for it or cancel it first.\n\n" + describe(running)
+            (job_dir / "public").mkdir(parents=True)
+            _update_status(job_dir, state="preparing", prep_pid=os.getpid(), created_at=time.time())
+        return job_dir, None
+
+    def launch_job(job_dir: Path, remotion_dir: Path, node: str, composition: str, props: dict, out: Path,
+                   open_after: bool, info: dict) -> str | None:
+        public = job_dir / "public"
+        (job_dir / "props.json").write_text(json.dumps(props, indent=2))
+        render_to = job_dir / "render.mp4"
+        cmd = [
+            node, str(remotion_dir / CLI_JS), "render", "src/index.ts", composition, str(render_to),
+            f"--props={job_dir / 'props.json'}", f"--public-dir={public}",
+        ]
+        _write_json_atomic(job_dir / "job.json", {
+            "cmd": cmd, "cwd": str(remotion_dir), "output": str(out), "render_to": str(render_to),
+            "open_after": open_after, "path_env": str(Path(node).parent) + os.pathsep + os.environ.get("PATH", ""),
+            "composition": composition, **info,
+        })
+        _update_status(job_dir, state="starting", created_at=time.time())
+        # The runner records its own pid in status.json; writing it here too would race.
+        try:
+            subprocess.Popen(
+                [sys.executable, str(Path(__file__).resolve()), "--run-job", str(job_dir)],
+                cwd=str(remotion_dir), start_new_session=True,
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+        except OSError as e:
+            shutil.rmtree(public, ignore_errors=True)
+            _update_status(job_dir, state="failed", error=f"Could not start render job: {e}", finished_at=time.time())
+            return f"Could not start render job: {e}"
+        return None
 
     @mcp.tool()
     def render_remotion(
@@ -439,38 +506,16 @@ def register_remotion_tools(mcp, *, load_config, get_output_dir, get_el_client) 
         except ValueError as e:
             return str(e)
 
-        # Check the render setup.
-        remotion_dir = Path(load_config().get("remotion_dir", DEFAULT_REMOTION_DIR)).expanduser()
-        if not (remotion_dir / "package.json").is_file():
-            return (f"vox-remotion project not found at {remotion_dir}.\n"
-                    f"Clone it: git clone <vox-remotion-repo-url> {remotion_dir}\n"
-                    "or set \"remotion_dir\" in config.json.")
-        if not (remotion_dir / CLI_JS).is_file():
-            return f"Remotion is not installed in {remotion_dir}. Run: cd {remotion_dir} && npm install"
-        node = _find_node()
-        if not node:
-            return "Node.js not found. Install it with: brew install node"
-        # Resolve and check the output path up front, before copying assets or paying for STT.
-        out_dir = get_output_dir()
-        job_id = f"{datetime.now():%Y%m%d-%H%M%S}-{uuid.uuid4().hex[:4]}"
-        out = _resolve_output(output_path, out_dir, f"remotion_{audio.stem}_{job_id}.mp4")
-        try:
-            out.parent.mkdir(parents=True, exist_ok=True)
-        except OSError as e:
-            return f"Cannot create the output folder {out.parent}: {e}"
-        if not os.access(out.parent, os.W_OK):
-            return f"Output folder is not writable: {out.parent}"
-
-        # One render at a time, also across server instances (Claude Desktop and Claude Code share the
-        # jobs folder): check and claim under a file lock, and mark the job active before slow preparation.
-        job_dir = jobs_root() / job_id
-        with open(jobs_root() / ".lock", "w") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            running = active_job()
-            if running:
-                return "A render is already running — wait for it or cancel it first.\n\n" + describe(running)
-            (job_dir / "public").mkdir(parents=True)
-            _update_status(job_dir, state="preparing", prep_pid=os.getpid(), created_at=time.time())
+        remotion_dir, node, problem = check_setup()
+        if problem:
+            return problem
+        # Output path is checked up front, before copying assets or paying for STT.
+        job_id, out, problem = prepare_output(output_path, f"remotion_{audio.stem}")
+        if problem:
+            return problem
+        job_dir, problem = claim_job(job_id)
+        if problem:
+            return problem
 
         # Prepare the job folder: assets get safe names inside a per-job public dir.
         public = job_dir / "public"
@@ -506,31 +551,10 @@ def register_remotion_tools(mcp, *, load_config, get_output_dir, get_el_client) 
             shutil.rmtree(job_dir, ignore_errors=True)
             return f"Could not prepare render job: {e}" + "".join(f"\n{n}" for n in notes)
 
-        (job_dir / "props.json").write_text(json.dumps(props, indent=2))
-        render_to = job_dir / "render.mp4"
-        cmd = [
-            node, str(remotion_dir / CLI_JS), "render", "src/index.ts", composition, str(render_to),
-            f"--props={job_dir / 'props.json'}", f"--public-dir={public}",
-        ]
-        node_dir = str(Path(node).parent)
-        _write_json_atomic(job_dir / "job.json", {
-            "cmd": cmd, "cwd": str(remotion_dir), "output": str(out), "render_to": str(render_to),
-            "open_after": open_after, "path_env": node_dir + os.pathsep + os.environ.get("PATH", ""),
-            "audio": str(audio), "images": len(image_names), "composition": composition,
-        })
-        _update_status(job_dir, state="starting", created_at=time.time())
-
-        # The runner records its own pid in status.json; writing it here too would race.
-        try:
-            subprocess.Popen(
-                [sys.executable, str(Path(__file__).resolve()), "--run-job", str(job_dir)],
-                cwd=str(remotion_dir), start_new_session=True,
-                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            )
-        except OSError as e:
-            shutil.rmtree(public, ignore_errors=True)
-            _update_status(job_dir, state="failed", error=f"Could not start render job: {e}", finished_at=time.time())
-            return f"Could not start render job: {e}"
+        problem = launch_job(job_dir, remotion_dir, node, composition, props, out, open_after,
+                             {"audio": str(audio), "images": len(image_names)})
+        if problem:
+            return problem
 
         duration = _audio_duration_sec(audio)
         lines = [
@@ -543,6 +567,158 @@ def register_remotion_tools(mcp, *, load_config, get_output_dir, get_el_client) 
         if duration:
             lines.append(f"  Narration {_fmt_secs(duration)} → expect roughly {_fmt_secs(duration * 2)}–{_fmt_secs(duration * 3 + 20)} to render.")
         lines += notes
+        lines.append(f"Check progress: render_remotion_status('{job_id}')")
+        return "\n".join(lines)
+
+    @mcp.tool()
+    def render_history(
+        project_path: str,
+        dry_run: bool = False,
+        output_path: str = None,
+        open_after: bool = True,
+    ) -> str:
+        """
+        Render a history-documentary video (History style) from a project file, as a BACKGROUND job.
+
+        Text segments are narrated with ElevenLabs TTS *with timestamps* (word-perfect captions, no STT)
+        and COST ElevenLabs credits per character; narration is cached, so re-rendering or tweaking
+        images/styles never pays twice. Run with dry_run=True first: it validates everything and reports
+        how many characters would be billed, without spending or rendering. Segments with your own
+        'audio' file are free. Check progress with render_remotion_status(job_id).
+
+        Video: chapter cards (epic / chapter / minimal), Ken Burns images with crossfades, archival grade
+        (sepia, grain, dim), 10 caption styles, name labels, music ducked under narration, sound effects,
+        an end card with a subscribe button. One render at a time.
+
+        Project file (JSON; paths absolute, ~/..., or relative to the project file):
+          {
+            "title": "The Fall of Rome", "format": "landscape" | "portrait" | "square",
+            "voice": "Rachel", "model": "multilingual" | "v3" | "turbo" | "flash",
+            "preset": "balanced", "mood": null, "voiceSettings": {"stability": 0.5, ...},
+            "theme": {"accent": "#d4a24e", "captionColor": "#f3ede2", "imageDim": 0.38, "sepia": 0.25, "grain": 0.16},
+            "captionSet": "documentary" | "dramatic" | "kinetic" | "playful" | "elegant" | "showcase" | [styles],
+            "music": "music.mp3", "musicVolume": 0.12,
+            "sfx": [{"src": "wind.mp3", "atSec": 4, "durationInSeconds": 10, "volume": 0.2, "loop": true, "duck": true}],
+            "outro": {"title": "To be continued…", "subtitle": "Part II tomorrow", "button": "SUBSCRIBE"},
+            "parts": [{
+              "title": "The Golden Age", "introStyle": "epic" | "chapter" | "minimal", "introDurationInSeconds": 3.2,
+              "segments": [
+                {"text": "Narration for this scene. [whispers] v3 tags work.", "image": "forum.jpg",
+                 "captionStyle": "karaoke", "motion": "zoomIn", "nameLabel": "Julius Caesar"},
+                {"audio": "my_take.mp3", "transcript": "my_take.transcript.json", "image": "map.png"}
+              ]
+            }]
+          }
+        Caption styles: karaoke, popWord, typewriter, cinematic, slideUp, highlightBox, blurReveal, stamp,
+        lowerThird, oneWord, none. Motions: zoomIn, zoomOut, panLeft, panRight, driftUp, driftDown, hold.
+        Optional: chapterLabel, showChapterNumbers, transitionSfx (null = silent), crossfadeSeconds,
+        segmentPadSeconds, padSeconds per segment, duckMusic, accent per part, shots, videoTracks.
+
+        Args:
+            project_path: Path to the project JSON file.
+            dry_run:      Validate and report the credit cost without generating or rendering.
+            output_path:  Where to save the MP4. Default: output folder/history_<title>_<job>.mp4
+            open_after:   Open the MP4 when the render finishes.
+        """
+        import history_project as hp
+
+        try:
+            project, base = hp.load_project(project_path)
+        except hp.ProjectError as e:
+            return str(e)
+        errors = hp.validate_project(project, base)
+        if errors:
+            more = f"\n  … and {len(errors) - 40} more" if len(errors) > 40 else ""
+            return "Project has problems (nothing was spent):\n" + "\n".join(f"  • {e}" for e in errors[:40]) + more
+        remotion_dir, node, problem = check_setup()
+        if problem:
+            return problem
+        if not (remotion_dir / "src" / "history").is_dir():
+            return f"This vox-remotion checkout has no History composition. Update it: git -C {remotion_dir} pull"
+        if resolve_voice is None or resolve_settings is None:
+            return "render_history needs the server's voice helpers; update mcp_server.py's register call."
+
+        cfg = load_config()
+        requested_voice = project.get("voice") or cfg.get("default_voice", "Rachel")
+        voice_name, voice_id = resolve_voice(requested_voice)
+        # resolve_voice falls back to treating an unknown name as a raw voice id; catch typos before spending.
+        if voice_id == requested_voice and not re.fullmatch(r"[A-Za-z0-9]{20}", voice_id):
+            known = ", ".join(sorted((cfg.get("voices") or {}).keys())) or "none saved"
+            return f"Unknown voice '{requested_voice}'. Saved voices: {known}. Use one of these or an ElevenLabs voice id."
+        model_id = hp.model_id_for(project.get("model"))
+        settings = hp.voice_settings_for(model_id, resolve_settings(
+            project.get("preset") or cfg.get("default_preset", "balanced"), project.get("mood"),
+            project.get("voiceSettings") or {}))
+        cache_dir = get_output_dir() / "history_tts_cache"
+
+        # Identical lines are narrated (and billed) once, then shared by every segment that uses them.
+        by_key: dict[str, tuple[str, list]] = {}
+        for pi, si, text in hp.text_segments(project):
+            key = hp.cache_key(text, voice_id, model_id, settings)
+            by_key.setdefault(key, (text, []))[1].append((pi, si))
+        uncached = {k: v for k, v in by_key.items() if hp.cached_words(cache_dir, k) is None}
+        chars = sum(len(text) for text, _ in uncached.values())
+        n_text = sum(len(slots) for _, slots in by_key.values())
+
+        # Check the finished manifest against the composition's own schema before any credits are spent.
+        placeholder = {slot: (Path("narration.mp3"), []) for _, slots in by_key.values() for slot in slots}
+        try:
+            draft = hp.build_manifest(project, base, Path("."), placeholder, None, dry=True)
+        except (hp.ProjectError, ValueError, KeyError, TypeError, OSError) as e:
+            return f"Project has problems (nothing was spent):\n  • {e}"
+        issues = hp.schema_issues(remotion_dir, draft)
+        if issues:
+            return "Project has problems (nothing was spent):\n" + "\n".join(f"  • {i}" for i in issues[:40])
+
+        n_segments = sum(len(p["segments"]) for p in project["parts"])
+        title = project.get("title") or Path(project_path).stem
+        repeats = n_text - len(by_key)
+        summary = [
+            f"  Project: {title} · {len(project['parts'])} part(s), {n_segments} segment(s) · {project.get('format', 'landscape')}",
+            f"  Narration: {n_text} text segment(s){f' ({repeats} repeated)' if repeats else ''}, voice {voice_name} ({model_id}): "
+            f"{len(by_key) - len(uncached)} cached, {len(uncached)} to generate = {chars:,} characters of ElevenLabs credit",
+        ]
+        if dry_run:
+            return "✅ Dry run: project is valid. Nothing was generated or rendered.\n" + "\n".join(summary)
+
+        slug = re.sub(r"[^A-Za-z0-9]+", "_", str(title)).strip("_")[:40] or "video"
+        job_id, out, problem = prepare_output(output_path, f"history_{slug}")
+        if problem:
+            return problem
+        job_dir, problem = claim_job(job_id)
+        if problem:
+            return problem
+        narration = {}
+        try:
+            if by_key:
+                # A few parallel requests keep long scripts quick; each finished line is cached even if another fails.
+                with ThreadPoolExecutor(max_workers=3) as pool:
+                    futures = {pool.submit(hp.narrate, get_el_client, text, voice_id, model_id, settings, cache_dir): slots
+                               for text, slots in by_key.values()}
+                    for fut in as_completed(futures):
+                        mp3, words, _ = fut.result()
+                        for slot in futures[fut]:
+                            narration[slot] = (mp3, words)
+            manifest = hp.build_manifest(project, base, job_dir / "public", narration,
+                                         remotion_dir / "public" / "history" / "ding.mp3")
+        except Exception as e:
+            shutil.rmtree(job_dir, ignore_errors=True)
+            return (f"Could not prepare the History video: {e}\n"
+                    "Narration that was already generated is cached, so running again won't pay for it twice.")
+
+        problem = launch_job(job_dir, remotion_dir, node, "History", {"manifest": manifest}, out, open_after,
+                             {"project": str(Path(project_path).expanduser()), "segments": n_segments})
+        if problem:
+            return problem
+
+        seconds = sum(_audio_duration_sec(job_dir / "public" / s["audio"]) or 0
+                      for p in manifest["parts"] for s in p["segments"])
+        seconds += sum(p.get("introDurationInSeconds", 3.2) for p in project["parts"])
+        lines = [f"🎬 History render started — job {job_id}", *summary,
+                 f"  Charged now: {chars:,} characters" if uncached else "  Charged now: nothing (all narration cached)",
+                 f"  Output: {out}"]
+        if seconds:
+            lines.append(f"  Video ≈ {_fmt_secs(seconds)} → expect roughly {_fmt_secs(seconds * 2)}–{_fmt_secs(seconds * 3 + 30)} to render.")
         lines.append(f"Check progress: render_remotion_status('{job_id}')")
         return "\n".join(lines)
 
