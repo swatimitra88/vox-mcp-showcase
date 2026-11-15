@@ -10,6 +10,7 @@ writes the manifest the History composition expects.
 import base64
 import hashlib
 import json
+import math
 import re
 import os
 import shutil
@@ -35,7 +36,8 @@ CONVERT_IMAGE_EXTS = {".heic", ".heif", ".tif", ".tiff"}
 AUDIO_EXTS = {".mp3", ".wav", ".m4a", ".aac", ".ogg", ".flac"}
 VIDEO_EXTS = {".mp4", ".mov", ".m4v", ".webm"}
 HEX_RE = re.compile(r"#[0-9a-fA-F]{6}")
-TRIMMED_TTS = ["\0trimmed-tts"]  # sentinel: a narrated segment whose word times are unknown before narration
+# ffprobe (used here) reads mp3s up to ~25 ms shorter than the composition's mediabunny probe.
+PROBE_TOLERANCE = 0.05
 
 # Manifest keys copied through unchanged (validated by the composition's schema).
 PASSTHROUGH_KEYS = (
@@ -70,7 +72,15 @@ SEGMENT_CUE_TIMING = ("atSec", "atText", "untilText", "durationInSeconds", "offs
 TIMING_TYPOS = {"duration": "durationInSeconds", "durationsec": "durationInSeconds", "start": "atSec",
                 "startsec": "atSec", "at": "atSec", "until": "untilText", "end": "untilText", "offset": "offsetSec",
                 "text": "atText", "phrase": "atText", "attext": "atText", "untiltext": "untilText",
-                "atsec": "atSec", "offsetsec": "offsetSec", "durationinseconds": "durationInSeconds"}
+                "atsec": "atSec", "offsetsec": "offsetSec", "durationinseconds": "durationInSeconds",
+                # untilSec is real on map pins/titles/labels, so it is an easy slip on the cue itself.
+                "untilsec": "durationInSeconds", "endsec": "durationInSeconds", "stopsec": "durationInSeconds",
+                "durationseconds": "durationInSeconds", "durationsecs": "durationInSeconds",
+                "lengthsec": "durationInSeconds", "starttime": "atSec", "endtime": "durationInSeconds",
+                "atseconds": "atSec", "startseconds": "atSec", "offsetseconds": "offsetSec",
+                "endtext": "untilText", "untilphrase": "untilText", "atphrase": "atText", "starttext": "atText"}
+# Keys that name an end time: the message also points at untilText.
+END_TIME_TYPOS = {"untilsec", "endsec", "stopsec", "endtime"}
 
 
 def _cue_paths(kind: str, cue: dict) -> tuple[str, ...]:
@@ -128,21 +138,94 @@ def phrase_tokens(text: str) -> list[str]:
     return out
 
 
-def find_phrase(tokens: list[str], phrase: str, start: int = 0) -> int | None:
-    """Token index where the phrase first occurs at or after `start`, or None."""
+def find_phrase_words(words: list[dict], phrase: str, start: int = 0) -> tuple[int, int] | None:
+    """(first word index, last word index) of the phrase's first occurrence at or after word `start`,
+    or None. Mirrors vox-remotion metadata.ts `findPhrase` (tokens of every word from `start` on)."""
     want = phrase_tokens(phrase)
     if not want:
         return None
-    for i in range(start, len(tokens) - len(want) + 1):
-        if tokens[i:i + len(want)] == want:
-            return i
+    flat = [(t, wi) for wi, w in enumerate(words) if wi >= start for t in phrase_tokens(w["text"])]
+    for i in range(len(flat) - len(want) + 1):
+        if all(flat[i + j][0] == t for j, t in enumerate(want)):
+            return flat[i][1], flat[i + len(want) - 1][1]
     return None
 
 
-def strip_audio_tags(text: str) -> str:
-    """v3 audio tags like [whispers] are not spoken, so they are not in the captions. Mirrors
-    words_from_alignment: an unclosed '[' drops everything after it."""
-    return re.sub(r"\[[^\]]*(\]|$)", " ", text)
+def js_floor(x: float) -> int:
+    """math.floor, saturating instead of raising when a huge time overflows to infinity."""
+    if not math.isfinite(x):
+        return 0 if math.isnan(x) else (1 << 62 if x > 0 else -(1 << 62))
+    return math.floor(x)
+
+
+def js_round(x: float) -> int:
+    """JavaScript Math.round (halves round up; Python's round() sends them to the even neighbour)."""
+    return js_floor(x + 0.5)
+
+
+def clean_words(words: list[dict]) -> list[dict]:
+    """Same normalisation as the composition's cleanWords: trimmed, non-empty, in time order."""
+    out = []
+    for w in words:
+        t = str(w.get("text", "")).strip()
+        if t:
+            st = float(w["startSec"])
+            out.append({"text": t, "startSec": st, "endSec": max(float(w["endSec"]), st)})
+    return sorted(out, key=lambda w: w["startSec"])
+
+
+def predicted_tts_words(text: str) -> list[dict]:
+    """The caption words a TTS line will get, without times: words_from_alignment over the characters
+    we send (narrate keeps ElevenLabs' alignment of exactly those), so dropped tokens such as a lone
+    emoji with U+FE0F match what the composition will see."""
+    chars = list(text)
+    zeros = [0.0] * len(chars)
+    return words_from_alignment({"characters": chars, "character_start_times_seconds": zeros,
+                                 "character_end_times_seconds": zeros})
+
+
+def audio_seconds(path: Path) -> float | None:
+    """Length of a local audio file (ffprobe), or None when it can't be measured."""
+    try:
+        from remotion_tools import _audio_duration_sec
+        return _audio_duration_sec(path)
+    except Exception:
+        return None
+
+
+def composition_audio_seconds(remotion_dir: Path, paths) -> dict[str, float]:
+    """{path: seconds} as the composition itself measures them (mediabunny's computeDuration, as in
+    vox-remotion src/lib/audio.ts), for local audio files; {} when that can't be run. ffprobe reads mp3s
+    a few ms differently, so lengths measured here make the cue checks exact instead of approximate."""
+    files = sorted({str(p) for p in paths if Path(p).is_file()})
+    if not files or not (remotion_dir / "node_modules" / "mediabunny").is_dir():
+        return {}
+    script = ("const {Input, ALL_FORMATS, FilePathSource} = require('mediabunny');"
+              "(async () => { const out = {}; for (const f of process.argv.slice(1)) {"
+              " const input = new Input({formats: ALL_FORMATS, source: new FilePathSource(f)});"
+              " try { out[f] = await input.computeDuration(); } catch (e) {} finally { input.dispose(); } }"
+              " console.log(JSON.stringify(out)); })();")
+    try:
+        from remotion_tools import _find_node
+        r = subprocess.run([_find_node() or "node", "-e", script, "--", *files], cwd=remotion_dir,
+                           capture_output=True, text=True, timeout=120)
+        data = json.loads(r.stdout.strip().splitlines()[-1])
+        return {f: float(v) for f, v in data.items() if f in files and _is_num(v) and v > 0}
+    except Exception:
+        return {}
+
+
+def local_audio_files(project: dict, base: Path) -> list[Path]:
+    """Local files of every segment with its own 'audio' (TTS mp3s come from cached_entry)."""
+    out = []
+    parts = project.get("parts")
+    for part in parts if isinstance(parts, list) else []:
+        segs = part.get("segments") if isinstance(part, dict) else None
+        for seg in segs if isinstance(segs, list) else []:
+            audio = seg.get("audio") if isinstance(seg, dict) else None
+            if isinstance(audio, str) and audio and not re.match(r"^https?://", audio, re.I):
+                out.append(resolve_path(audio, base))
+    return out
 
 
 # ── loading & validation ────────────────────────────────────────────────────
@@ -166,15 +249,49 @@ def resolve_path(value: str, base: Path) -> Path:
 
 
 def _is_num(v) -> bool:
-    return isinstance(v, (int, float)) and not isinstance(v, bool)
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
 
 
-def validate_project(project: dict, base: Path) -> list[str]:
-    """Every problem found, as readable messages. Empty list = valid."""
+def validate_project(project: dict, base: Path, cached_tts: dict | None = None,
+                     notes: list[str] | None = None, measured: dict[str, float] | None = None) -> list[str]:
+    """Every problem found, as readable messages. Empty list = valid.
+
+    notes: if given, gets cue timings that can't be checked yet (an untilText on a TTS line that isn't
+    narrated, for a cue starting after its start word; a cue starting within a frame of the end of its
+    segment or of the video when that end depends on a line not narrated yet or on a probed audio
+    length). They are not errors: re-validate with cached_tts once the narration exists.
+
+    cached_tts: {(part index, segment index): (mp3 path, words, alignment kind)} for TTS segments whose
+    narration is already cached (see cached_entry). Their phrase cues are then checked against the words
+    that will actually render, with real times, instead of against the text.
+
+    measured: {audio path: seconds} from composition_audio_seconds. Those lengths are exact (the
+    composition measures them the same way), so cues near a segment's end are decided, not noted.
+
+    Cue timing follows vox-remotion metadata.ts placeCue: wherever a segment's length and position are
+    known before narration (explicit durationInSeconds, silent segments, your own audio, cached
+    narration), a cue that starts past its segment, ends before the video starts, or sits on a segment
+    shorter than one frame is reported here instead of failing the render after credits are spent."""
     errors: list[str] = []
 
     def err(where: str, msg: str):
         errors.append(f"{where}: {msg}" if where else msg)
+
+    def non_finite(value, where: str):
+        if isinstance(value, float) and not math.isfinite(value):
+            err(where, "must be a finite number (NaN and Infinity can't be rendered)")
+        elif isinstance(value, dict):
+            for k, v in value.items():
+                non_finite(v, f"{where}.{k}" if where else str(k))
+        elif isinstance(value, list):
+            for i, v in enumerate(value):
+                non_finite(v, f"{where}[{i}]")
+
+    # JSON files may hold NaN/Infinity (Python reads them; the composition can't): report them and stop
+    # here, so none of the timing arithmetic below ever sees one.
+    non_finite(project, "")
+    if errors:
+        return errors
 
     def check_file(where: str, value, exts: set[str], kind: str):
         if not isinstance(value, str) or not value:
@@ -200,8 +317,14 @@ def validate_project(project: dict, base: Path) -> list[str]:
         if value is not None and (not _is_num(value) or value < 0 or (positive and value == 0)):
             err(where, "must be a positive number" if positive else "must be a number ≥ 0")
 
-    def check_cue(where: str, kind: str, cue, spoken: list[str] | None):
-        """spoken = the segment's caption tokens (None = a top-level cue with absolute times)."""
+    fps = int(project["fps"]) if _is_num(project.get("fps")) and project["fps"] == int(project["fps"]) \
+        and 1 <= project["fps"] <= 60 else 30
+    default_pad = project.get("segmentPadSeconds") if _is_num(project.get("segmentPadSeconds")) else 0.35
+    video_frames = None  # total frames once every segment's length is known (set after the segment loop)
+    video_range = (0, 0)  # the fewest and most frames the video may have (probed lengths can differ a little)
+
+    def check_cue(where: str, kind: str, cue, seg: dict | None):
+        """seg = the segment's timing info (None = a top-level cue with absolute times)."""
         if not isinstance(cue, dict):
             err(where, "must be an object")
             return
@@ -214,62 +337,186 @@ def validate_project(project: dict, base: Path) -> list[str]:
         for key in cue:
             fix = TIMING_TYPOS.get(key.lower()) if key not in SEGMENT_CUE_TIMING else None
             if fix and fix not in cue and not (kind == "overlay" and key == "text" and cue.get("type") == "date"):
-                err(f"{where}.{key}", f"unknown key — did you mean '{fix}'?")
-        if spoken is None:
+                also = " (or 'untilText' to end on a phrase)" if key.lower() in END_TIME_TYPOS and seg is not None else ""
+                err(f"{where}.{key}", f"unknown key — did you mean '{fix}'{also}?")
+        if seg is None:
+            n_before = len(errors)
             check_nonneg(f"{where}.atSec", cue.get("atSec") if "atSec" in cue else -1)
             check_nonneg(f"{where}.durationInSeconds",
                          cue.get("durationInSeconds") if "durationInSeconds" in cue else 0, positive=True)
             for k in ("atText", "untilText", "offsetSec"):
                 if k in cue:
                     err(f"{where}.{k}", "only works on cues inside a segment (top-level cues use absolute atSec)")
+            # Same rule as resolveManifest: a cue starting on or after the last frame would never show.
+            at = cue.get("atSec")
+            if len(errors) == n_before and video_frames is not None and _is_num(at):
+                first, (lo, hi) = js_round(at * fps), video_range
+                if first >= hi:
+                    err(f"{where}.atSec", f"starts at {at:.2f}s, but the video is only "
+                                          f"{video_frames / fps:.2f}s long (top-level atSec counts from the start of the video)")
+                elif first >= lo and notes is not None:
+                    notes.append(f"{where}.atSec: starts at {at:.2f}s, within a frame of the end of the video (about "
+                                 f"{video_frames / fps:.2f}s long); audio lengths are measured slightly differently at "
+                                 "render time, so the render may reject it. Start it a little earlier to be safe.")
             return
+        n_before = len(errors)
         check_nonneg(f"{where}.atSec", cue.get("atSec"))
         check_nonneg(f"{where}.durationInSeconds", cue.get("durationInSeconds"), positive=True)
         if cue.get("offsetSec") is not None and not _is_num(cue["offsetSec"]):
             err(f"{where}.offsetSec", "must be a number of seconds (negative = earlier)")
-        at_index = 0
+        words, timed = seg["words"], seg["timed"]
         for k in ("atText", "untilText"):
             if k not in cue:
                 continue
             if not (isinstance(cue[k], str) and phrase_tokens(cue[k])):
                 err(f"{where}.{k}", "must be a phrase from this segment's narration")
-            elif spoken == TRIMMED_TTS:
+            elif words is None:
                 err(f"{where}.{k}", "can't be checked on a narrated segment trimmed with audioStartSec/audioEndSec "
                                     "(word times only exist after narration); use atSec instead")
-            elif not spoken:
+            elif not words:
                 err(f"{where}.{k}", "this segment has no captions to match: use atSec, or give its audio a 'transcript'")
-            else:
-                hit = find_phrase(spoken, cue[k], at_index if k == "untilText" else 0)
-                if hit is None:
-                    err(f"{where}.{k}", f"'{cue[k]}' is not in this segment's narration"
-                                        + (" after the atText phrase" if k == "untilText" and "atText" in cue
-                                           and find_phrase(spoken, cue[k]) is not None else ""))
-                elif k == "atText":
-                    at_index = hit
+        if len(errors) > n_before:
+            return
 
-    def segment_spoken_tokens(seg: dict, base: Path):
-        """The caption tokens the composition will match phrases against (TRIMMED_TTS when unknowable)."""
-        if not seg.get("audio"):
-            text = seg.get("text")
-            if not isinstance(text, str):
-                return []
-            if seg.get("audioStartSec") is not None or seg.get("audioEndSec") is not None:
-                return TRIMMED_TTS
-            return phrase_tokens(strip_audio_tags(sanitize_text(text)))
-        # Same source as build_manifest: explicit words, else the transcript.
-        words = seg.get("words") or None
+        def missing(k: str, after: str = "") -> None:
+            hint = seg.get("stale_hint") if find_phrase_words(seg.get("text_words") or [], cue[k]) else None
+            err(f"{where}.{k}", f"'{cue[k]}' is not in this segment's narration{after}" + (f" — {hint}" if hint else ""))
+
+        # Mirrors placeCue: where the cue starts (rel, seconds into the segment), then where it ends.
+        offset = cue.get("offsetSec") or 0
+        start_word, rel = 0, cue.get("atSec") or 0
+        if "atText" in cue:
+            hit = find_phrase_words(words, cue["atText"])
+            if hit is None:
+                missing("atText")
+                return
+            start_word = hit[0]
+            rel = words[hit[0]]["startSec"] if timed else None
+        lowest = (rel if rel is not None else 0) + offset  # an untimed atText word starts at 0 s or later
+        rel = None if rel is None else rel + offset
+        frames = seg["frames"]
+        if frames is not None:
+            # (lo, hi) = the fewest and most frames the composition may give this segment: exact unless its
+            # start depends on a line not narrated yet or its length (or an earlier one) is probed.
+            first, (lo, hi) = js_round(lowest * fps), seg["frames_range"]
+            at_least = "" if rel is not None else "at least "
+            if first >= hi:
+                err(where, f"starts {at_least}{lowest:.2f}s into a segment that is only {frames / fps:.2f}s long")
+                return
+            if first >= lo and notes is not None:
+                why = ("its position depends on a line that isn't narrated yet, so it may not fit once that line "
+                       "is narrated (start it a little earlier to be safe)" if seg["start_frame"] is None else
+                       "audio lengths are measured slightly differently at render time, so the render may reject it. "
+                       "Start it a little earlier to be safe")
+                notes.append(f"{where}: starts {at_least}{lowest:.2f}s into a segment about {frames / fps:.2f}s long, "
+                             f"within a frame of its end; {why}.")
+        end = None
+        if "untilText" in cue:
+            # From the first word still being spoken when the cue starts, never before the atText word.
+            frm = start_word
+            if timed and rel is not None:
+                frm = max(start_word, next((i for i, w in enumerate(words) if w["endSec"] > rel), len(words)))
+            hit = find_phrase_words(words, cue["untilText"], frm)
+            if hit is None:
+                missing("untilText", " after the cue starts" if find_phrase_words(words, cue["untilText"]) else "")
+                return
+            if timed:
+                end = words[hit[1]]["endSec"] + 0.25
+            elif notes is not None and lowest > 0:
+                # Untimed (TTS not narrated yet): only the phrase order is known. A cue that starts after
+                # its start word (atSec, or a positive offsetSec) may begin after the phrase is spoken.
+                after = f"{lowest:.2f}s into the segment" if "atText" not in cue else \
+                    f"{lowest:g}s after '{cue['atText']}'"
+                notes.append(f"{where}.untilText: can't be timed until this line is narrated: '{cue['untilText']}' "
+                             f"must still be spoken after the cue starts ({after}). It is checked again right "
+                             "after narration, before the render starts.")
+        elif cue.get("durationInSeconds") is not None:
+            end = None if rel is None else rel + cue["durationInSeconds"]
+        elif frames is not None:
+            end = seg["frames_range"][1] / fps  # the longest it may be: an error only if every length fails
+        if end is not None and rel is not None and seg["start_frame"] is not None:
+            seg_start = seg["start_hi"] / fps  # the latest it may start (a later start never makes this pass)
+            if seg_start + end <= max(0, seg_start + rel):
+                err(where, f"ends before it starts: offsetSec {offset:g} leads it in before the start of the video "
+                           f"(this segment starts {seg_start:.2f}s in)")
+
+    def segment_words(seg: dict, base: Path, cached) -> tuple[list[dict] | None, bool]:
+        """(caption words the composition will match phrases against, whether their times are real).
+        None = unknowable before narration (a trimmed TTS line that isn't cached yet)."""
         try:
+            if not seg.get("audio"):
+                text = seg.get("text")
+                if not isinstance(text, str):
+                    return [], False
+                if cached is not None:
+                    # What will render: the cached words, windowed like build_manifest does.
+                    return clean_words(window_words(cached[1], seg.get("audioStartSec"), seg.get("audioEndSec"))), True
+                if seg.get("audioStartSec") is not None or seg.get("audioEndSec") is not None:
+                    return None, False
+                return predicted_tts_words(sanitize_text(text)), False
+            # Same source as build_manifest: explicit words, else the transcript.
+            words = seg.get("words") or None
             if words is None and seg.get("transcript"):
                 data = json.loads(resolve_path(seg["transcript"], base).read_text())
                 words = words_from_transcript(data) if isinstance(data, dict) else None
             if not isinstance(words, list):
-                return []
-            words = window_words(words, seg.get("audioStartSec"), seg.get("audioEndSec"))
-            # Same normalisation as the composition's cleanWords: trimmed, non-empty, in time order.
-            words = sorted((w for w in words if str(w.get("text", "")).strip()), key=lambda w: float(w["startSec"]))
+                return [], False
+            return clean_words(window_words(words, seg.get("audioStartSec"), seg.get("audioEndSec"))), True
         except (ValueError, TypeError, KeyError, AttributeError, OSError):
-            return []
-        return [t for w in words for t in phrase_tokens(str(w.get("text", "")))]
+            return [], False
+
+    probed: dict[str, float | None] = dict(measured or {})
+
+    def file_seconds(path: Path) -> float | None:
+        if str(path) not in probed:
+            probed[str(path)] = audio_seconds(path) if path.is_file() else None
+        return probed[str(path)]
+
+    def is_measured(seg: dict, cached) -> bool:
+        if not measured:
+            return False
+        if seg.get("audio"):
+            return isinstance(seg["audio"], str) and str(resolve_path(seg["audio"], base)) in measured
+        return cached is not None and str(Path(cached[0])) in measured
+
+    def segment_length(sw: str, seg: dict, cached) -> tuple[float | None, bool]:
+        """(segment seconds as resolveManifest will compute them or None when unknown before narration,
+        whether they come from probing a file: ffprobe can read up to PROBE_TOLERANCE shorter than the
+        composition's own probe)."""
+        d = seg.get("durationInSeconds")
+        a_start, a_end = seg.get("audioStartSec"), seg.get("audioEndSec")
+        if not (a_start is None or _is_num(a_start)) or not (a_end is None or _is_num(a_end)):
+            return None, False
+        length, what = None, "the audio file"
+        if seg.get("audio"):
+            if isinstance(seg["audio"], str) and not re.match(r"^https?://", seg["audio"], re.I):
+                length = file_seconds(resolve_path(seg["audio"], base))
+        elif cached is not None:
+            length, what = file_seconds(Path(cached[0])), "this line's narration"
+        if length is not None:
+            # The window must lie inside the take, or the segment plays a blip or a silent tail.
+            if a_start is not None and a_start >= length:
+                err(f"{sw}.audioStartSec", f"{a_start:g}s is past the end of {what} ({length:.2f}s long)")
+                return None, False
+            # With its own durationInSeconds the segment's length ignores audioEndSec (the take just ends).
+            if d is None and a_end is not None and a_end > length + PROBE_TOLERANCE:
+                err(f"{sw}.audioEndSec", f"{a_end:g}s is past the end of {what} ({length:.2f}s long); "
+                                         "use padSeconds or durationInSeconds to hold the image longer")
+                return None, False
+        if d is not None:
+            return (float(d) if _is_num(d) and d > 0 else None), False
+        if not seg.get("audio") and cached is None:
+            return None, False
+        if a_end is None and length is None:
+            return None, False
+        pad = seg.get("padSeconds") if _is_num(seg.get("padSeconds")) else default_pad
+        end = a_end if a_end is not None else length
+        return max(0.1, end - (a_start or 0)) + pad, a_end is None and not is_measured(seg, cached)
+
+    # (where, kind, cue, segment info) for segment cues, checked once the timeline is known.
+    pending: list[tuple[str, str, object, dict]] = []
+    # Timeline in the composition's order: each part's intro, then its segments (None = length unknown).
+    timeline: list[tuple[float | None, dict | None]] = []
 
     check_enum("format", project.get("format"), FORMATS)
     check_enum("defaultCaptionStyle", project.get("defaultCaptionStyle"), CAPTION_STYLES)
@@ -349,6 +596,8 @@ def validate_project(project: dict, base: Path) -> list[str]:
             continue
         check_enum(f"{pw}.introStyle", part.get("introStyle"), INTRO_STYLES)
         check_nonneg(f"{pw}.introDurationInSeconds", part.get("introDurationInSeconds"))
+        intro = part.get("introDurationInSeconds")
+        intro = 3.2 if intro is None else (intro if _is_num(intro) else None)
         if "accent" in part and not (isinstance(part["accent"], str) and HEX_RE.fullmatch(part["accent"])):
             err(f"{pw}.accent", "must be a 6-digit hex colour like #d4a24e")
         for ti, track in enumerate(part.get("videoTracks") or []):
@@ -358,10 +607,12 @@ def validate_project(project: dict, base: Path) -> list[str]:
         if not isinstance(segs, list) or not segs:
             err(f"{pw}.segments", "must be a non-empty list")
             continue
+        timeline.append((intro, None))
         for si, seg in enumerate(segs):
             sw = f"{pw}.segments[{si}]"
             if not isinstance(seg, dict):
                 err(sw, "must be an object")
+                timeline.append((None, None))
                 continue
             text, audio = seg.get("text"), seg.get("audio")
             if audio:
@@ -375,7 +626,7 @@ def validate_project(project: dict, base: Path) -> list[str]:
                             if not isinstance(data, dict):
                                 raise ProjectError("must be a JSON object")
                             words_from_transcript(data)
-                        except (ValueError, OSError) as e:
+                        except (ValueError, OSError, TypeError, AttributeError) as e:
                             err(f"{sw}.transcript", f"unreadable ElevenLabs transcript ({e})")
                 words = seg.get("words")
                 if words is not None:
@@ -400,8 +651,19 @@ def validate_project(project: dict, base: Path) -> list[str]:
             if isinstance(text, str) and not audio and text.count("[") > text.count("]"):
                 err(f"{sw}.text", "has an unclosed audio tag '[' — everything after it would be left out of the captions")
             check_nonneg(f"{sw}.durationInSeconds", seg.get("durationInSeconds"), positive=True)
+            cached = (cached_tts or {}).get((pi, si)) if not audio and isinstance(text, str) else None
+            info = {"where": sw, "start_frame": None, "frames": None, "has_cues": False}
+            info["length"], info["probed"] = segment_length(sw, seg, cached)
+            timeline.append((info["length"], info))
             if seg.get("maps") is not None or seg.get("overlays") is not None:
-                spoken = segment_spoken_tokens(seg, base)
+                info["words"], info["timed"] = segment_words(seg, base, cached)
+                if cached is not None and cached[2] != "characters":
+                    # Cached before captions kept the text as written (numbers spelled out, etc.).
+                    info["text_words"] = predicted_tts_words(sanitize_text(text))
+                    shown = " ".join(w["text"] for w in info["words"][:12])
+                    info["stale_hint"] = (f"this line's cached narration ({Path(cached[0]).with_suffix('.json')}) was made by "
+                                          f"an older version and its captions read \"{shown}…\"; delete that file and its "
+                                          ".mp3 to narrate the line again (billed once), or match the cached words")
                 for kind, key in (("map", "maps"), ("overlay", "overlays")):
                     cues = seg.get(key)
                     if cues is None:
@@ -409,8 +671,55 @@ def validate_project(project: dict, base: Path) -> list[str]:
                     if not isinstance(cues, list):
                         err(f"{sw}.{key}", "must be a list")
                         continue
+                    info["has_cues"] = info["has_cues"] or bool(cues)
                     for ci, cue in enumerate(cues):
-                        check_cue(f"{sw}.{key}[{ci}]", kind, cue, spoken)
+                        pending.append((f"{sw}.{key}[{ci}]", kind, cue, info))
+
+    # Lay the timeline out in frames exactly like vox-remotion buildTimeline (cumulative rounding).
+    # slack = how far t_sec may be off, from earlier probed lengths.
+    t_sec: float | None = 0.0
+    slack = 0.0
+    for length, info in timeline:
+        tol = PROBE_TOLERANCE if info is not None and info["probed"] else 0.0
+        if info is not None:
+            info["start_frame"] = js_round(t_sec * fps) if t_sec is not None else None
+            info["start_hi"] = js_round((t_sec + slack) * fps) if t_sec is not None else None
+            if length is not None:
+                frames = (js_round((t_sec + length) * fps) - info["start_frame"]) if t_sec is not None \
+                    else js_round(length * fps)
+                lo, hi = frames, frames
+                if t_sec is None or slack or tol:
+                    # Cumulative rounding gives floor or ceil of length * fps frames, wherever it starts.
+                    lo, hi = js_floor((length - tol) * fps), js_floor((length + tol) * fps) + 1
+                    if t_sec is not None:
+                        lo = max(lo, js_round((t_sec - slack + length - tol) * fps) - js_round((t_sec + slack) * fps))
+                        hi = min(hi, js_round((t_sec + slack + length + tol) * fps) - js_round((t_sec - slack) * fps))
+                    lo, hi = min(lo, frames), max(hi, frames)
+                    if not tol and abs(length * fps - round(length * fps)) < 1e-9:
+                        # A whole number of frames lands as exactly that many, wherever it starts.
+                        lo = hi = frames = js_round(length * fps)
+                info["frames"], info["frames_range"] = frames, (lo, hi)
+            if info["has_cues"] and info["frames"] is not None and info["frames_range"][1] <= 0:
+                err(info["where"], f"is shorter than one frame ({info['length']:g}s at {fps} fps), so its "
+                                   "maps/overlays can't be placed")
+                info["frames"] = None  # reported once, not again for every cue
+        if length is None or t_sec is None:
+            t_sec = None
+        elif length > 0:
+            t_sec += length
+            slack += tol
+            if not math.isfinite(t_sec * fps):
+                t_sec = None  # absurdly long (overflows): positions after it can't be laid out
+    if t_sec is not None and isinstance(parts, list) and all(isinstance(p, dict) for p in parts):
+        outro_start = js_round(t_sec * fps)
+        outro_sec = project.get("outroDurationInSeconds") if _is_num(project.get("outroDurationInSeconds")) else 3
+        outro_sec = outro_sec if project.get("outro") else 0
+        outro = js_round((t_sec + outro_sec) * fps) - outro_start if outro_sec else 0
+        video_frames = max(outro_start + outro, fps)
+        video_range = (min(max(js_round((t_sec - slack + outro_sec) * fps), fps), video_frames),
+                       max(max(js_round((t_sec + slack + outro_sec) * fps), fps), video_frames))
+    for where, kind, cue, info in pending:
+        check_cue(where, kind, cue, info)
     for kind, key in (("map", "maps"), ("overlay", "overlays")):
         cues = project.get(key)
         if cues is None:
@@ -526,8 +835,11 @@ def window_words(words: list[dict], start: float | None, end: float | None) -> l
     return out
 
 
-def cached_words(cache_dir: Path, key: str) -> list[dict] | None:
-    """Words for a cached narration, or None if it isn't cached (or the cache entry is unreadable)."""
+def cached_entry(cache_dir: Path, key: str) -> tuple[Path, list[dict], str | None] | None:
+    """(mp3, words, alignment kind) for a cached narration, or None if it isn't cached (or the entry is
+    unreadable). kind is "characters" (ElevenLabs' alignment of the text as sent: captions match it),
+    "normalized" (numbers etc. spelled out) or None for entries written before the kind was recorded
+    (either: the first render_history release cached the normalized alignment)."""
     mp3, meta = cache_dir / f"{key}.mp3", cache_dir / f"{key}.json"
     if not (mp3.is_file() and meta.is_file()):
         return None
@@ -535,10 +847,19 @@ def cached_words(cache_dir: Path, key: str) -> list[dict] | None:
         data = json.loads(meta.read_text())
     except (OSError, ValueError):
         return None
+    if not isinstance(data, dict):
+        return None
+    kind = data.get("alignmentKind") if isinstance(data.get("alignmentKind"), str) else None
     # Words are re-derived from the stored alignment, so parser fixes apply without paying again.
     if isinstance(data.get("alignment"), dict):
-        return words_from_alignment(data["alignment"])
-    return data.get("words") if isinstance(data.get("words"), list) else None
+        return mp3, words_from_alignment(data["alignment"]), kind
+    return (mp3, data["words"], kind) if isinstance(data.get("words"), list) else None
+
+
+def cached_words(cache_dir: Path, key: str) -> list[dict] | None:
+    """Words for a cached narration, or None if it isn't cached (or the cache entry is unreadable)."""
+    entry = cached_entry(cache_dir, key)
+    return entry[1] if entry else None
 
 
 def _write_atomic(path: Path, data: bytes) -> None:
@@ -570,13 +891,14 @@ def narrate(get_el_client, text: str, voice_id: str, model_id: str, settings: di
     # The alignment of the characters we sent, so captions say "1453" and match the pre-spend phrase
     # checks; normalized_alignment spells numbers out ("fourteen fifty-three").
     align = resp.alignment or resp.normalized_alignment
+    kind = "characters" if resp.alignment else "normalized"
     get = (lambda n: align.get(n)) if isinstance(align, dict) else (lambda n: getattr(align, n, None))
     alignment = {n: list(get(n) or []) for n in
                  ("characters", "character_start_times_seconds", "character_end_times_seconds")} if align else {}
     cache_dir.mkdir(parents=True, exist_ok=True)
     # The mp3 lands before its meta, and an entry only counts as cached once both exist.
     _write_atomic(mp3, base64.b64decode(audio_b64))
-    _write_atomic(cache_dir / f"{key}.json", json.dumps({"text": text, "alignment": alignment}).encode())
+    _write_atomic(cache_dir / f"{key}.json", json.dumps({"text": text, "alignment": alignment, "alignmentKind": kind}).encode())
     return mp3, words_from_alignment(alignment), False
 
 

@@ -642,8 +642,13 @@ def register_remotion_tools(mcp, *, load_config, get_output_dir, get_el_client,
         Maps and documentary overlays go in a segment's "maps" / "overlays" lists, timed against it:
         "atText": "a phrase" starts the cue when that phrase is spoken (checked before any credits are
         spent), "offsetSec": -0.3 leads it in; or "atSec" (seconds into the segment, default 0). It ends
-        at "untilText", after "durationInSeconds", or at the segment's end. Top-level "maps"/"overlays"
-        use absolute "atSec" + "durationInSeconds" instead.
+        at "untilText" (the first time that phrase is spoken from the cue's start on), after
+        "durationInSeconds" (may run on into the next segment), or at the segment's end. A cue must start
+        inside its segment; that and phrase timing are checked up front wherever the segment's length is
+        known (durationInSeconds, silent segments, your own audio, cached narration); everything is
+        checked again right after narration, before rendering (the dry run lists what has to wait). Top-level
+        "maps"/"overlays" use absolute "atSec" + "durationInSeconds" instead and must start before the
+        video ends.
           Map: {"camera": {"from": {"lon": 19, "lat": 37, "span": 30}, "to": {...}}, "entry": "circleReveal",
                 "routes": [{"id": "r", "points": [[12.3, 41.7], [29.9, 31.2]], "drawFromSec": 0.3,
                             "drawToSec": 2.5, "traveller": {"icon": "ship"}}],
@@ -660,7 +665,8 @@ def register_remotion_tools(mcp, *, load_config, get_output_dir, get_el_client,
             rate {kicker, rate, line} · tree {title, nodes:[{id, name, dates, image|initials, row, col,
             queenOf}], edges:[{from, to, label, dashed}], callout} · board {title, squares:[{name, note,
             image|initials, blank, emphasis}]} · thenNow {then, now: {image, caption, label, shape coin|ledger,
-            hero, rows}}. Full-screen ones (tree, board, thenNow, rate, document, quote) hide the captions.
+            hero, rows}}. Full-screen ones (tree, board, thenNow, rate, document, quote except corner, and stat
+            unless position upperRight) hide the captions.
 
         Args:
             project_path: Path to the project JSON file.
@@ -674,7 +680,40 @@ def register_remotion_tools(mcp, *, load_config, get_output_dir, get_el_client,
             project, base = hp.load_project(project_path)
         except hp.ProjectError as e:
             return str(e)
-        errors = hp.validate_project(project, base)
+        cfg = load_config()
+        cache_dir = get_output_dir() / "history_tts_cache"
+
+        def tts_lines():
+            """(requested voice, voice name, voice id, model id, settings, {cache key: (text, slots)})."""
+            requested = project.get("voice") or cfg.get("default_voice", "Rachel")
+            name, vid = resolve_voice(requested)
+            mid = hp.model_id_for(project.get("model"))
+            vs = hp.voice_settings_for(mid, resolve_settings(
+                project.get("preset") or cfg.get("default_preset", "balanced"), project.get("mood"),
+                project.get("voiceSettings") or {}))
+            # Identical lines are narrated (and billed) once, then shared by every segment that uses them.
+            keyed: dict[str, tuple[str, list]] = {}
+            for pi, si, text in hp.text_segments(project):
+                keyed.setdefault(hp.cache_key(text, vid, mid, vs), (text, []))[1].append((pi, si))
+            return requested, name, vid, mid, vs, keyed
+
+        def cached_slots(keyed: dict) -> dict:
+            """{(part, segment): cached entry} for every TTS line whose narration is cached."""
+            out = {}
+            for key, (_, slots) in keyed.items():
+                entry = hp.cached_entry(cache_dir, key)
+                if entry is not None:
+                    out.update({slot: entry for slot in slots})
+            return out
+
+        # Cached lines render with their cached words and length, so the cues are checked against those
+        # from the first pass on (a malformed project has no usable cache info; validation says why).
+        try:
+            cached_tts = cached_slots(tts_lines()[-1]) if resolve_voice and resolve_settings else {}
+        except Exception:
+            cached_tts = {}
+        notes: list[str] = []  # cue timings only checkable once narrated
+        errors = hp.validate_project(project, base, cached_tts, notes)
         if errors:
             more = f"\n  … and {len(errors) - 40} more" if len(errors) > 40 else ""
             return "Project has problems (nothing was spent):\n" + "\n".join(f"  • {e}" for e in errors[:40]) + more
@@ -686,25 +725,12 @@ def register_remotion_tools(mcp, *, load_config, get_output_dir, get_el_client,
         if resolve_voice is None or resolve_settings is None:
             return "render_history needs the server's voice helpers; update mcp_server.py's register call."
 
-        cfg = load_config()
-        requested_voice = project.get("voice") or cfg.get("default_voice", "Rachel")
-        voice_name, voice_id = resolve_voice(requested_voice)
+        requested_voice, voice_name, voice_id, model_id, settings, by_key = tts_lines()
         # resolve_voice falls back to treating an unknown name as a raw voice id; catch typos before spending.
         if voice_id == requested_voice and not re.fullmatch(r"[A-Za-z0-9]{20}", voice_id):
             known = ", ".join(sorted((cfg.get("voices") or {}).keys())) or "none saved"
             return f"Unknown voice '{requested_voice}'. Saved voices: {known}. Use one of these or an ElevenLabs voice id."
-        model_id = hp.model_id_for(project.get("model"))
-        settings = hp.voice_settings_for(model_id, resolve_settings(
-            project.get("preset") or cfg.get("default_preset", "balanced"), project.get("mood"),
-            project.get("voiceSettings") or {}))
-        cache_dir = get_output_dir() / "history_tts_cache"
-
-        # Identical lines are narrated (and billed) once, then shared by every segment that uses them.
-        by_key: dict[str, tuple[str, list]] = {}
-        for pi, si, text in hp.text_segments(project):
-            key = hp.cache_key(text, voice_id, model_id, settings)
-            by_key.setdefault(key, (text, []))[1].append((pi, si))
-        uncached = {k: v for k, v in by_key.items() if hp.cached_words(cache_dir, k) is None}
+        uncached = {k: v for k, v in by_key.items() if v[1][0] not in cached_tts}
         chars = sum(len(text) for text, _ in uncached.values())
         n_text = sum(len(slots) for _, slots in by_key.values())
 
@@ -728,6 +754,9 @@ def register_remotion_tools(mcp, *, load_config, get_output_dir, get_el_client,
             f"{len(by_key) - len(uncached)} cached, {len(uncached)} to generate = {chars:,} characters of ElevenLabs credit",
         ]
         if dry_run:
+            if notes:
+                summary.append("  Not fully checkable yet:")
+                summary += [f"    • {n}" for n in notes[:20]]
             return "✅ Dry run: project is valid. Nothing was generated or rendered.\n" + "\n".join(summary)
 
         slug = re.sub(r"[^A-Za-z0-9]+", "_", str(title)).strip("_")[:40] or "video"
@@ -748,6 +777,21 @@ def register_remotion_tools(mcp, *, load_config, get_output_dir, get_el_client,
                         mp3, words, _ = fut.result()
                         for slot in futures[fut]:
                             narration[slot] = (mp3, words)
+            # Every line's words and length exist now: check the whole timeline again before rendering
+            # (cues on lines that weren't narrated, and everything after them, couldn't be placed before),
+            # with audio lengths measured the way the composition measures them, so near-end cues are decided.
+            late_notes: list[str] = []
+            errors = []
+            if by_key or hp.local_audio_files(project, base):
+                cached_now = cached_slots(by_key) if by_key else {}
+                measured = hp.composition_audio_seconds(
+                    remotion_dir, [Path(e[0]) for e in cached_now.values()] + hp.local_audio_files(project, base))
+                errors = hp.validate_project(project, base, cached_now, late_notes, measured)
+            if errors:
+                shutil.rmtree(job_dir, ignore_errors=True)
+                return ("The narration is generated and cached (running again won't pay for it), but some "
+                        "cues don't fit its timing, so nothing was rendered:\n"
+                        + "\n".join(f"  • {e}" for e in errors[:40]))
             manifest = hp.build_manifest(project, base, job_dir / "public", narration,
                                          remotion_dir / "public" / "history" / "ding.mp3",
                                          default_basemap_dir=remotion_dir / "public" / "history" / "maps")
@@ -765,6 +809,9 @@ def register_remotion_tools(mcp, *, load_config, get_output_dir, get_el_client,
         lines = [f"🎬 History render started — job {job_id}", *summary,
                  f"  Charged now: {chars:,} characters" if uncached else "  Charged now: nothing (all narration cached)",
                  f"  Output: {out}"]
+        if late_notes:
+            lines.append("  Within a frame of a segment's end (the render may reject these):")
+            lines += [f"    • {n}" for n in late_notes[:20]]
         if seconds:
             lines.append(f"  Video ≈ {_fmt_secs(seconds)} → expect roughly {_fmt_secs(seconds * 2)}–{_fmt_secs(seconds * 3 + 30)} to render.")
         lines.append(f"Check progress: render_remotion_status('{job_id}')")
