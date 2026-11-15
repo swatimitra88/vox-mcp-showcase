@@ -2,7 +2,17 @@ import React, {useId} from 'react';
 import {AbsoluteFill, Easing, Img, interpolate, useCurrentFrame, useVideoConfig} from 'remotion';
 import {resolveAsset} from '../../lib/assets';
 import {SERIF_FONT, TITLE_FONT} from '../fonts';
-import {DEFAULT_BASEMAP, DEFAULT_MAP_CREDIT, LonLat, MapCallout, MapCamera, MapCue, MapRoute, MapTimeline} from '../maps';
+import {
+  DEFAULT_BASEMAP,
+  DEFAULT_MAP_CREDIT,
+  LonLat,
+  MapCallout,
+  MapCamera,
+  MapCue,
+  MapRoute,
+  MapTimeline,
+  withLongitudesNear,
+} from '../maps';
 import {safeInterpolate} from '../timeline';
 import type {Theme} from '../types';
 
@@ -88,11 +98,25 @@ const TravellerGlyph: React.FC<{icon?: string; size: number; accent: string; u: 
   );
 };
 
-type Frame = {W: number; H: number; u: number; mx: number; my: number};
+/** Frame size, layout scale, safe margins, and yMax: the lowest y a label may reach (the bottom safe
+ *  margin, or just above the timeline band when the cue has one). */
+type Frame = {W: number; H: number; u: number; mx: number; my: number; yMax: number};
+
+const TIMELINE_BAND = 170;
+const TIMELINE_FS = 30;
+/** Top edge of the timeline band (see TimelineBand). Shared so map labels can stay clear of it. */
+const timelineBandTop = ({W, H, u, my}: Pick<Frame, 'W' | 'H' | 'u' | 'my'>) => {
+  const band = TIMELINE_BAND * u;
+  // Lift the band so the tick labels end inside the bottom safe margin in every format; portrait lifts
+  // it a full 6% clear of the phone UI along the bottom edge.
+  const lift = Math.max(H > W ? Math.round(H * 0.06) : 0, Math.ceil(my - (band - 84 * u - 14 * u - TIMELINE_FS * u * 1.2)));
+  return {band, lift, bandTop: H - lift - band};
+};
 
 /**
  * Where a callout's label sits: the preferred side of the anchor if it fits, else the other side,
- * else whichever has more room; then clamped so the label box stays inside the safe margin.
+ * else whichever has more room; then clamped so the label box stays inside the safe margin (and
+ * above the timeline band, via f.yMax).
  * Returns the label's anchor edge (x, y) and whether it extends to the left of that edge.
  */
 const calloutPlacement = (c: MapCallout, x: number, y: number, f: Frame, labelW: number, labelH: number) => {
@@ -107,7 +131,7 @@ const calloutPlacement = (c: MapCallout, x: number, y: number, f: Frame, labelW:
   const lx = left
     ? Math.min(f.W - f.mx, Math.max(f.mx + labelW, x - dxAbs))
     : Math.max(f.mx, Math.min(f.W - f.mx - labelW, x + dxAbs));
-  const ly = Math.min(f.H - f.my - labelH / 2, Math.max(f.my + labelH / 2, y + dy));
+  const ly = Math.min(f.yMax - labelH / 2, Math.max(f.my + labelH / 2, y + dy));
   return {lx, ly, left};
 };
 
@@ -185,13 +209,16 @@ const dashFor = (
   width: number,
   u: number,
 ): {dasharray?: string; pathLength?: number; fill: number} => {
-  const px = dash.split(/[\s,]+/).map(Number).filter((v) => Number.isFinite(v) && v > 0);
-  if (!px.length) return {fill: 0};
+  // Zero entries are kept: '0 14' with round caps is a dotted line, '16 8 0 8' a dash-dot. Only
+  // negative / non-numeric entries are dropped; an all-zero pattern draws a solid line.
+  const px = dash.split(/[\s,]+/).filter(Boolean).map(Number).filter((v) => Number.isFinite(v) && v >= 0);
+  if (!px.some((v) => v > 0)) return {fill: 0};
   if (!refSpan) return {dasharray: px.map((v) => (v * u).toFixed(2)).join(' '), fill: 0};
   const L = lengthDeg(pts);
   if (L <= 1e-9) return {fill: 0};
   const toDeg = refSpan / kSpan; // degrees per px at the reference span
-  const gaps = px.length > 1 ? px.filter((_, i) => i % 2 === 1) : px;
+  // An odd-length pattern repeats, so every entry serves as a gap somewhere; else the odd entries are the gaps.
+  const gaps = px.length % 2 === 0 ? px.filter((_, i) => i % 2 === 1) : px;
   const gapNow = Math.min(...gaps) * u * (refSpan / span); // px on screen in this frame
   return {
     dasharray: px.map((v) => (v * u * toDeg).toFixed(6)).join(' '),
@@ -241,25 +268,29 @@ const Typed: React.FC<{text: string; p: number}> = ({text, p}) => {
 const estWidth = (text: string, fontSize: number, perChar: number) =>
   Math.max(...text.split('\n').map((l) => l.length)) * fontSize * perChar;
 
-export const MapLayer: React.FC<{cue: MapCue; theme: Theme}> = ({cue, theme}) => {
+export const MapLayer: React.FC<{cue: MapCue; theme: Theme}> = ({cue: rawCue, theme}) => {
   const frame = useCurrentFrame();
   const {fps, width: W, height: H} = useVideoConfig();
   const glowId = `mapGlow${useId().replace(/[^a-zA-Z0-9_-]/g, '')}`;
   const t = frame / fps;
+  const basemap = rawCue.basemap ?? DEFAULT_BASEMAP;
+  const b = basemap.bounds;
+  // every longitude to the copy nearest the basemap's centre, so antimeridian basemaps (e.g. lon
+  // 120..240) take -180..180 points and a route across 180° goes the short way
+  const cue = withLongitudesNear(rawCue, (b.lonMin + b.lonMax) / 2);
   const st = cue.style ?? {};
   const accent = st.accent ?? theme.accent;
-  const basemap = cue.basemap ?? DEFAULT_BASEMAP;
   const dur = Math.max(0, cue.durationInSeconds);
 
-  // layout scale and ~6% safe margins
+  // layout scale and ~6% safe margins; with a timeline, labels stay a little above the band
   const u = Math.min(W, H) / 1080;
   const mx = Math.round(W * 0.06);
   const my = Math.round(H * 0.06);
-  const fr: Frame = {W, H, u, mx, my};
+  const yMax = cue.timeline ? Math.min(H - my, timelineBandTop({W, H, u, my}).bandTop - 12 * u) : H - my;
+  const fr: Frame = {W, H, u, mx, my, yMax};
 
   const camFrom = cue.camera.from;
   const camTo = cue.camera.to ?? camFrom;
-  const b = basemap.bounds;
   // span = degrees of longitude across a 16:9 frame. Taller frames zoom in a little (fourth root of
   // the aspect change) so portrait/square crop the sides slightly instead of showing a tiny strip.
   const aspectZoom = Math.max(1, Math.pow(H / W / (9 / 16), 0.25));
@@ -315,6 +346,20 @@ export const MapLayer: React.FC<{cue: MapCue; theme: Theme}> = ({cue, theme}) =>
 
   const credit = cue.credit ?? st.credit ?? (cue.basemap ? '' : DEFAULT_MAP_CREDIT);
   const corner = cue.creditCorner ?? 'br';
+  // a top-corner credit ('tl' or 'tr') takes its own row at the top of the title column, so a wide
+  // right-aligned title can never run into it from either side
+  const creditTop = !cue.timeline && !!credit && corner.startsWith('t');
+  const creditStyle: React.CSSProperties = {
+    padding: `${3 * u}px ${9 * u}px`,
+    borderRadius: 3 * u,
+    background: 'rgba(10,8,12,0.38)',
+    fontFamily: SERIF_FONT,
+    fontSize: 17 * u,
+    lineHeight: 1.3,
+    letterSpacing: '0.02em',
+    color: 'rgba(240,232,212,0.88)',
+    textAlign: corner.endsWith('l') ? 'left' : 'right',
+  };
 
   // callout label box: at least 380 px wide; widened (up to the safe width) so a title that fits the
   // frame stays on one line, as in the old component. Its height is estimated from the wrapped line
@@ -336,7 +381,7 @@ export const MapLayer: React.FC<{cue: MapCue; theme: Theme}> = ({cue, theme}) =>
       lines(c.title, CALLOUT_FS.title, 0.9, w) * 1.15 * CALLOUT_FS.title +
       (c.label ? 5 * u + lines(c.label, CALLOUT_FS.label, 0.5, w) * 1.2 * CALLOUT_FS.label : 0) +
       (c.note ? 4 * u + lines(c.note, CALLOUT_FS.note, 0.5, w) * 1.2 * CALLOUT_FS.note : 0);
-    return {w, h: Math.min(h, H - 2 * my)};
+    return {w, h: Math.min(h, yMax - my)};
   };
 
   return (
@@ -399,7 +444,9 @@ export const MapLayer: React.FC<{cue: MapCue; theme: Theme}> = ({cue, theme}) =>
 
         <svg width={W} height={H} style={{position: 'absolute', inset: 0}}>
           <defs>
-            <filter id={glowId} x="-20%" y="-20%" width="140%" height="140%">
+            {/* region in frame px, not the path's bbox: a route along one parallel or meridian has a
+                zero-height (or zero-width) bbox, which would leave an empty region and no glow */}
+            <filter id={glowId} filterUnits="userSpaceOnUse" x={0} y={0} width={W} height={H}>
               <feGaussianBlur stdDeviation={6 * u} />
             </filter>
           </defs>
@@ -746,7 +793,7 @@ export const MapLayer: React.FC<{cue: MapCue; theme: Theme}> = ({cue, theme}) =>
           if (inP <= 0) return null;
           const [x, y] = proj([p.lon, p.lat]);
           // image side plus its 5 px border on each side (the old outer size)
-          const s = Math.min(((p.size ?? DEFAULTS.portraitSize) + 10) * u, W - 2 * mx, (H - 2 * my) * 0.6);
+          const s = Math.min(((p.size ?? DEFAULTS.portraitSize) + 10) * u, W - 2 * mx, (yMax - my) * 0.6);
           const nameFs = 30 * u;
           const datesFs = 24 * u;
           const boxW = Math.min(W - 2 * mx, Math.max(s, estWidth(p.name, nameFs, 0.78), p.dates ? estWidth(p.dates, datesFs, 0.52) : 0));
@@ -754,7 +801,7 @@ export const MapLayer: React.FC<{cue: MapCue; theme: Theme}> = ({cue, theme}) =>
           const dxRaw = (p.dx ?? -240) * u;
           const dir = dxRaw < 0 ? -1 : 1;
           const cx = Math.min(W - mx - boxW / 2, Math.max(mx + boxW / 2, x + dxRaw));
-          const cy = Math.min(H - my - boxH / 2, Math.max(my + boxH / 2, y + (p.dy ?? 0) * u));
+          const cy = Math.min(yMax - boxH / 2, Math.max(my + boxH / 2, y + (p.dy ?? 0) * u));
           return (
             <div
               key={i}
@@ -805,40 +852,61 @@ export const MapLayer: React.FC<{cue: MapCue; theme: Theme}> = ({cue, theme}) =>
           );
         })}
 
-        {/* ---- title block, top-right, wraps inside the safe margin ---- */}
-        {activeTitle && (
-          <div style={{position: 'absolute', right: mx, top: my, maxWidth: W - 2 * mx, textAlign: 'right'}}>
-            <div
-              style={{
-                fontFamily: TITLE_FONT,
-                fontWeight: 900,
-                fontSize: 60 * u,
-                lineHeight: 1.1,
-                letterSpacing: '0.04em',
-                color: accent,
-                textShadow: TEXT_SHADOW,
-              }}
-            >
-              <Typed
-                text={activeTitle.text}
-                p={ramp(t, activeTitle.atSec ?? 0, (activeTitle.atSec ?? 0) + (st.typeOnSec ?? DEFAULTS.typeOnSec), 0, 1)}
-              />
-            </div>
-            {activeTitle.subtitle && (
-              <div
-                style={{
-                  fontFamily: SERIF_FONT,
-                  fontStyle: 'italic',
-                  fontWeight: 600,
-                  fontSize: 32 * u,
-                  lineHeight: 1.2,
-                  marginTop: 4 * u,
-                  color: DEFAULTS.ink,
-                  textShadow: TEXT_SHADOW,
-                  opacity: ramp(t, (activeTitle.atSec ?? 0) + 0.6, (activeTitle.atSec ?? 0) + 1.2, 0, 1),
-                }}
-              >
-                {activeTitle.subtitle}
+        {/* ---- title block, top-right, wraps inside the safe margin. A top-corner credit ('tl' or
+             'tr') takes the top row of the same column, on its own side, and the title sits under it,
+             so the two never overprint and the credit never moves as titles come and go ---- */}
+        {(activeTitle || creditTop) && (
+          <div
+            style={{
+              position: 'absolute',
+              right: mx,
+              top: my,
+              // full safe width when a credit shares the column, so a 'tl' credit can sit at the left margin
+              ...(creditTop ? {left: mx} : {maxWidth: W - 2 * mx}),
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'flex-end',
+              gap: 12 * u,
+            }}
+          >
+            {creditTop ? (
+              <div style={{...creditStyle, maxWidth: '100%', alignSelf: corner === 'tl' ? 'flex-start' : 'flex-end'}}>{credit}</div>
+            ) : null}
+            {activeTitle && (
+              <div style={{maxWidth: '100%', textAlign: 'right'}}>
+                <div
+                  style={{
+                    fontFamily: TITLE_FONT,
+                    fontWeight: 900,
+                    fontSize: 60 * u,
+                    lineHeight: 1.1,
+                    letterSpacing: '0.04em',
+                    color: accent,
+                    textShadow: TEXT_SHADOW,
+                  }}
+                >
+                  <Typed
+                    text={activeTitle.text}
+                    p={ramp(t, activeTitle.atSec ?? 0, (activeTitle.atSec ?? 0) + (st.typeOnSec ?? DEFAULTS.typeOnSec), 0, 1)}
+                  />
+                </div>
+                {activeTitle.subtitle && (
+                  <div
+                    style={{
+                      fontFamily: SERIF_FONT,
+                      fontStyle: 'italic',
+                      fontWeight: 600,
+                      fontSize: 32 * u,
+                      lineHeight: 1.2,
+                      marginTop: 4 * u,
+                      color: DEFAULTS.ink,
+                      textShadow: TEXT_SHADOW,
+                      opacity: ramp(t, (activeTitle.atSec ?? 0) + 0.6, (activeTitle.atSec ?? 0) + 1.2, 0, 1),
+                    }}
+                  >
+                    {activeTitle.subtitle}
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -847,23 +915,15 @@ export const MapLayer: React.FC<{cue: MapCue; theme: Theme}> = ({cue, theme}) =>
         {/* ---- timeline band along the bottom (carries the credit) ---- */}
         {cue.timeline && <TimelineBand tl={cue.timeline} t={t} f={fr} accent={accent} credit={credit} />}
 
-        {/* ---- standalone source credit, in one corner inside the safe margin, on a faint scrim ---- */}
-        {!cue.timeline && credit ? (
+        {/* ---- standalone source credit, in a bottom corner inside the safe margin, on a faint scrim ('tl'/'tr' sit in the title column above) ---- */}
+        {!cue.timeline && credit && !creditTop ? (
           <div
             style={{
               position: 'absolute',
               ...(corner.endsWith('l') ? {left: mx} : {right: mx}),
               ...(corner.startsWith('t') ? {top: my} : {bottom: my}),
               maxWidth: W - 2 * mx,
-              padding: `${3 * u}px ${9 * u}px`,
-              borderRadius: 3 * u,
-              background: 'rgba(10,8,12,0.38)',
-              fontFamily: SERIF_FONT,
-              fontSize: 17 * u,
-              lineHeight: 1.3,
-              letterSpacing: '0.02em',
-              color: 'rgba(240,232,212,0.88)',
-              textAlign: corner.endsWith('l') ? 'left' : 'right',
+              ...creditStyle,
             }}
           >
             {credit}
@@ -875,15 +935,11 @@ export const MapLayer: React.FC<{cue: MapCue; theme: Theme}> = ({cue, theme}) =>
 };
 
 const TimelineBand: React.FC<{tl: MapTimeline; t: number; f: Frame; accent: string; credit: string}> = ({tl, t, f, accent, credit}) => {
-  const {W, H, u, mx, my} = f;
+  const {W, H, u, mx} = f;
   // rows: credit (top), highlight label, the year line, tick labels (lineHeight 1.2, so the tick row
   // ends 36 px below its top, i.e. 36 px above the band's bottom edge before the lift)
-  const band = 170 * u;
-  const fs = 30 * u;
-  // Lift the band so the tick labels end inside the bottom safe margin in every format; portrait lifts
-  // it a full 6% clear of the phone UI along the bottom edge.
-  const lift = Math.max(H > W ? Math.round(H * 0.06) : 0, Math.ceil(my - (band - 84 * u - 14 * u - fs * 1.2)));
-  const bandTop = H - lift - band;
+  const fs = TIMELINE_FS * u;
+  const {band, lift, bandTop} = timelineBandTop(f);
   const ticks = [...tl.ticks].sort((a, b) => a - b);
   const widest = ticks.reduce((w, yr) => Math.max(w, estWidth(fmtYear(yr), fs, 0.55)), 0);
   // end ticks' labels are centred on them, so keep half the widest label inside the side margin too

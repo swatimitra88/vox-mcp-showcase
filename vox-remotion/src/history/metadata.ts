@@ -53,10 +53,15 @@ export const findPhrase = (words: Word[], phrase: string, from = 0): [number, nu
 type CueTiming = {atSec?: number; atText?: string; offsetSec?: number; untilText?: string; durationInSeconds?: number};
 
 /**
- * Absolute [start, duration] for a cue inside a segment that starts at segStartSec and lasts segDurSec.
- * Mistakes throw with a clear reason instead of silently turning the cue into a 3-frame flash.
+ * Absolute [start, duration] in seconds for a cue inside a segment that starts at frame segStart and
+ * lasts segFrames. Both are whole frames (start = round(start * fps), end exclusive), so the Sequence,
+ * the caption mute windows and the segment boundaries agree to the frame. Mistakes throw with a clear
+ * reason instead of silently turning the cue into a 1-frame flash. vox-mcp's history_project
+ * validate_project (check_cue) mirrors these rules so render_history can report them before any credits are spent.
  */
-export const placeCue = (cue: CueTiming, words: Word[], segStartSec: number, segDurSec: number, where: string): [number, number] => {
+export const placeCue = (cue: CueTiming, words: Word[], segStart: number, segFrames: number, fps: number, where: string): [number, number] => {
+  const segStartSec = segStart / fps;
+  const segDurSec = segFrames / fps;
   const noWords = words.length ? '' : ' (the segment has no word timings)';
   let startWord = 0;
   let rel = cue.atSec ?? 0;
@@ -67,26 +72,37 @@ export const placeCue = (cue: CueTiming, words: Word[], segStartSec: number, seg
     rel = words[hit[0]].startSec;
   }
   rel += cue.offsetSec ?? 0;
-  if (rel >= segDurSec) {
+  const relFrame = Math.round(rel * fps);
+  // A start in the segment's last half-frame would land on the next segment's first frame.
+  if (relFrame >= segFrames) {
     throw new Error(`${where}: starts ${rel.toFixed(2)}s into a segment that is only ${segDurSec.toFixed(2)}s long`);
   }
   let end: number;
+  let ownEnd = false;
   if (cue.untilText !== undefined) {
-    // Search from where the cue starts, so a repeated phrase ends at its next occurrence.
-    const first = words.findIndex((w) => w.startSec >= rel);
+    // Search from the first word still being spoken when the cue starts (never before the atText
+    // word), so a repeated phrase ends at its next occurrence.
+    const first = words.findIndex((w) => w.endSec > rel);
     const hit = findPhrase(words, cue.untilText, Math.max(startWord, first < 0 ? words.length : first));
     if (!hit) {
       throw new Error(`${where}: untilText "${cue.untilText}" is not spoken after the cue starts${noWords}`);
     }
     end = words[hit[1]].endSec + 0.25;
+  } else if (cue.durationInSeconds !== undefined) {
+    // An explicit duration is the author's call and may run on into the next segment.
+    end = rel + cue.durationInSeconds;
+    ownEnd = true;
   } else {
-    end = cue.durationInSeconds !== undefined ? rel + cue.durationInSeconds : segDurSec;
+    end = segDurSec;
   }
   // A negative offset may lead into the previous segment; only the start of the video clamps it.
-  const absStart = Math.max(0, segStartSec + rel);
-  const duration = segStartSec + end - absStart;
-  if (duration <= 0) throw new Error(`${where}: ends before it starts`);
-  return [absStart, duration];
+  if (segStartSec + end <= Math.max(0, segStartSec + rel)) throw new Error(`${where}: ends before it starts`);
+  const startFrame = Math.max(0, segStart + relFrame);
+  let endFrame = segStart + Math.round(end * fps);
+  // untilText's 0.25 s tail and the default end stop at the segment's last frame.
+  if (!ownEnd) endFrame = Math.min(endFrame, segStart + segFrames);
+  endFrame = Math.max(endFrame, startFrame + 1);
+  return [startFrame / fps, (endFrame - startFrame) / fps];
 };
 
 const stripTiming = <T extends CueTiming>(cue: T): Omit<T, keyof CueTiming> => {
@@ -194,24 +210,34 @@ export const resolveManifest = async (m: HistoryManifestInput): Promise<Resolved
     outroDurationInSeconds: m.outroDurationInSeconds ?? 3,
   };
 
+  // A top-level cue that starts after the last frame would never mount: say so instead of dropping it.
+  const timeline = buildTimeline(resolved);
+  const {total} = timeline;
+  const startsInVideo = (kind: string, cues: {atSec: number}[]) =>
+    cues.forEach((c, i) => {
+      if (Math.round(c.atSec * fps) >= total) {
+        throw new Error(`${kind}[${i}]: starts at ${c.atSec.toFixed(2)}s, but the video is only ${(total / fps).toFixed(2)}s long`);
+      }
+    });
+  startsInVideo('maps', resolved.maps);
+  startsInVideo('overlays', resolved.overlays);
+
   // Segment-relative cues -> absolute seconds, using the same frame-rounded starts the timeline renders.
   if (segmentCues.size) {
     const maps: MapCue[] = [...resolved.maps];
     const overlays: OverlayCue[] = [...resolved.overlays];
     const placedSegments = new Set<Segment>();
-    for (const b of buildTimeline(resolved).blocks) {
+    for (const b of timeline.blocks) {
       if (b.kind !== 'segment') continue;
       const cues = segmentCues.get(b.segment);
       if (!cues) continue;
       placedSegments.add(b.segment);
-      const start = b.start / fps;
-      const dur = b.duration / fps;
       cues.maps.forEach((c, i) => {
-        const [atSec, durationInSeconds] = placeCue(c, b.segment.words, start, dur, `${cues.where}.maps[${i}]`);
+        const [atSec, durationInSeconds] = placeCue(c, b.segment.words, b.start, b.duration, fps, `${cues.where}.maps[${i}]`);
         maps.push({...stripTiming(c), atSec, durationInSeconds});
       });
       cues.overlays.forEach((c, i) => {
-        const [atSec, durationInSeconds] = placeCue(c, b.segment.words, start, dur, `${cues.where}.overlays[${i}]`);
+        const [atSec, durationInSeconds] = placeCue(c, b.segment.words, b.start, b.duration, fps, `${cues.where}.overlays[${i}]`);
         overlays.push({...stripTiming(c), atSec, durationInSeconds} as OverlayCue);
       });
     }
@@ -235,7 +261,8 @@ export const calculateHistoryMetadata: CalculateMetadataFunction<HistoryVideoPro
     throw new Error(`Invalid History props: ${issues.join('; ')}`);
   }
   const resolved = await resolveManifest(parsed.data.manifest);
-  const {total} = buildTimeline(resolved);
+  const timeline = buildTimeline(resolved);
+  const {total} = timeline;
   return {
     fps: resolved.fps,
     width: resolved.width,

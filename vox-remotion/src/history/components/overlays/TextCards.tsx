@@ -1,25 +1,40 @@
 import React from 'react';
 import {AbsoluteFill, Easing} from 'remotion';
-import {SERIF_FONT, TITLE_FONT} from '../../fonts';
+import {DISPLAY_SERIF, SERIF_FONT, TITLE_FONT} from '../../fonts';
 import type {QuoteCue, RateCue} from '../../overlays';
 import {safeInterpolate} from '../../timeline';
 import type {Theme} from '../../types';
-import {Dim, LINING, OVERLAY, SHADOW, clamp, displayFont, fitSize, life, longestWord, ramp, useOverlayFrame} from './shared';
+import {Dim, LINING, OVERLAY, SHADOW, clamp, displayFont, fitSize, life, longestWord, ramp, shrinkToFit, useOverlayFrame, wrapLines} from './shared';
 
 /**
  * RATE: one figure over a held photograph. One number (never two to subtract), no split, no box:
  * a dim plus a wide elliptical lean that has no edge for the eye to name as a panel.
  */
 export const Rate: React.FC<{cue: RateCue; theme: Theme}> = ({cue, theme}) => {
-  const {t, u, W, H, mx, portrait} = useOverlayFrame();
+  const {t, u, W, H, mx, my, portrait} = useOverlayFrame();
   const accent = cue.accent ?? theme.accent;
   const ink = theme.captionColor;
   const o = life(t, cue.durationInSeconds);
   const k = ramp(t, 0.25, 0.9, Easing.out(Easing.cubic));
   const plate = ramp(t, 0, 0.8);
   const width = Math.min(560 * u, W - 2 * mx);
-  const rateSize = fitSize(160 * u, cue.rate, width + 9 * u, 0.56);
-  const kickerSize = fitSize(34 * u, longestWord(cue.kicker ?? ''), width, 0.94);
+  const rate0 = fitSize(160 * u, cue.rate, width + 9 * u, 0.56);
+  const kicker0 = fitSize(34 * u, longestWord(cue.kicker ?? ''), width, 0.94);
+  const lineW = Math.min(480 * u, width);
+  // The block is anchored low and grows upward: fit it between its anchor and the top margin. The
+  // kicker, line and source shrink first (down to 0.6), then the number (down to 0.5).
+  const bottom = H * (portrait ? 0.2 : 0.185);
+  const room = H - bottom - my;
+  const blockH = (tk: number, rk: number) =>
+    (cue.kicker ? wrapLines(cue.kicker, kicker0 * tk, 0.94, width) * kicker0 * tk * 1.25 : 0) +
+    6 * u +
+    rate0 * rk +
+    (cue.line ? 4 * u + wrapLines(cue.line, 48 * u * tk, 0.5, lineW) * 48 * u * tk * 1.28 : 0) +
+    (cue.source ? 16 * u + wrapLines(cue.source, 30 * u * tk, 0.48, width) * 30 * u * tk * 1.25 : 0);
+  const tk = shrinkToFit((x) => blockH(x, 1), room, 0.6);
+  const rk = shrinkToFit((x) => blockH(tk, x), room, 0.5);
+  const rateSize = rate0 * rk;
+  const kickerSize = kicker0 * tk;
   return (
     <AbsoluteFill style={{pointerEvents: 'none', opacity: o}}>
       <Dim amount={0.42 * plate} o={1} />
@@ -33,7 +48,7 @@ export const Rate: React.FC<{cue: RateCue; theme: Theme}> = ({cue, theme}) => {
         }}
       />
       {/* anchored low, where text sits in these films, rather than floating mid-frame */}
-      <div style={{position: 'absolute', left: mx, bottom: H * (portrait ? 0.2 : 0.185), width, opacity: k, transform: `translateY(${(1 - k) * 12 * u}px)`}}>
+      <div style={{position: 'absolute', left: mx, bottom, width, opacity: k, transform: `translateY(${(1 - k) * 12 * u}px)`}}>
         {cue.kicker && (
           <div style={{fontFamily: TITLE_FONT, fontWeight: 700, fontSize: kickerSize, lineHeight: 1.25, letterSpacing: '0.16em', color: accent, textShadow: SHADOW}}>
             {cue.kicker}
@@ -56,12 +71,12 @@ export const Rate: React.FC<{cue: RateCue; theme: Theme}> = ({cue, theme}) => {
           {cue.rate}
         </div>
         {cue.line && (
-          <div style={{marginTop: 4 * u, fontFamily: SERIF_FONT, fontWeight: 600, fontSize: 48 * u, lineHeight: 1.28, color: ink, opacity: 0.72, textShadow: SHADOW, maxWidth: Math.min(480 * u, width)}}>
+          <div style={{marginTop: 4 * u, fontFamily: SERIF_FONT, fontWeight: 600, fontSize: 48 * u * tk, lineHeight: 1.28, color: ink, opacity: 0.72, textShadow: SHADOW, maxWidth: lineW}}>
             {cue.line}
           </div>
         )}
         {cue.source && (
-          <div style={{marginTop: 16 * u, fontFamily: SERIF_FONT, fontStyle: 'italic', fontWeight: 600, fontSize: 30 * u, lineHeight: 1.25, color: OVERLAY.mutedInk, textShadow: SHADOW}}>
+          <div style={{marginTop: 16 * u, fontFamily: SERIF_FONT, fontStyle: 'italic', fontWeight: 600, fontSize: 30 * u * tk, lineHeight: 1.25, color: OVERLAY.mutedInk, textShadow: SHADOW}}>
             {cue.source}
           </div>
         )}
@@ -161,7 +176,7 @@ const DEFAULT_SIZE: Record<NonNullable<QuoteCue['kind']>, number> = {quote: 70, 
  * wrong for everything else (a title in quote italic reads as the film quoting itself).
  */
 export const KineticQuote: React.FC<{cue: QuoteCue; theme: Theme}> = ({cue, theme}) => {
-  const {t: t0, u, W, mx, my} = useOverlayFrame();
+  const {t: t0, u, W, H, mx, my} = useOverlayFrame();
   const accent = cue.accent ?? theme.accent;
   const ink = theme.captionColor;
   // a card carried over a chunk boundary resumes mid-life: no second fade-in, its lines already up
@@ -170,7 +185,11 @@ export const KineticQuote: React.FC<{cue: QuoteCue; theme: Theme}> = ({cue, them
   const d = cue.durationInSeconds + elapsed;
   const o = life(t, d);
   const lines = cue.lines ?? [];
-  const gap = cue.lineEverySec ?? 0.9;
+  // Fit the reveal schedule to the cue (as FamilyTree does): the last line fully in (0.45 s ramp), then the
+  // credit's 0.5 s ramp, then ~1 s to read before the 0.4 s fade. Never faster than 0.05 s a line.
+  const gap0 = cue.lineEverySec ?? 0.9;
+  const gap =
+    lines.length > 1 ? Math.max(0.05, Math.min(gap0, (d - 0.5 - (cue.attribution ? 0.5 : 0) - 1.0 - 0.4) / (lines.length - 1))) : gap0;
   // the credit holds ~1.5 s at full brightness before the fade, but never arrives before the last line starts
   const attrAt = Math.max(0.5 + (lines.length - 1) * gap, Math.min(0.3 + lines.length * gap, d - 2.4));
   const kind = cue.kind ?? 'quote';
@@ -183,7 +202,24 @@ export const KineticQuote: React.FC<{cue: QuoteCue; theme: Theme}> = ({cue, them
     const w = longestWord(l);
     return w.length > a.length ? w : a;
   }, '');
-  const size = fitSize((cue.size ?? DEFAULT_SIZE[kind]) * u, longest, maxW, emPerChar);
+  const sizeW = fitSize((cue.size ?? DEFAULT_SIZE[kind]) * u, longest, maxW, emPerChar);
+  // a sub-line is sentence case under a caps headline ("688 DENARII / three years of pay");
+  // position alone does not decide it: two caps halves of one statement stay equal
+  const isSub = (l: string, i: number) => !isQuote && !corner && i > 0 && l !== l.toUpperCase();
+  // ... and the wrapped block (lines, gaps, credit) must fit the frame height: shrink until it does
+  const lineGap = (isQuote ? 6 : 14) * u;
+  const padY = corner ? Math.max(my, 54 * u) + my : 2 * my;
+  // average advance for wrapping (measured ~0.34 em on renders, 0.37 leaves room for word breaks): Cormorant italic; the Source Serif
+  // italic it falls back to below 62px ~0.48 em; the caps faces keep their fitting estimate
+  const wrapEm = (s: number) => (!isQuote ? emPerChar : displayFont(s) === DISPLAY_SERIF ? 0.37 : 0.48);
+  const blockH = (s: number) =>
+    lines.reduce((h, l, i) => {
+      const ls = isSub(l, i) ? s * 0.42 : s;
+      return h + wrapLines(l, ls, wrapEm(s), maxW) * ls * 1.15;
+    }, 0) +
+    Math.max(0, lines.length - 1) * lineGap +
+    (cue.attribution ? lineGap + 24 * u + 12 * u + wrapLines(cue.attribution, 30 * u, 0.85, maxW - 32 * u) * 30 * u * 1.3 : 0);
+  const size = typeof cue.attempt === 'number' ? sizeW : sizeW * shrinkToFit((k) => blockH(sizeW * k), H - padY, 0.25);
   const quoteFont = displayFont(size);
   return (
     <AbsoluteFill
@@ -195,7 +231,7 @@ export const KineticQuote: React.FC<{cue: QuoteCue; theme: Theme}> = ({cue, them
       }}
     >
       <Dim amount={corner ? 0 : (cue.dim ?? (isQuote ? 0.72 : 0.58))} o={o} />
-      <div style={{position: 'relative', display: 'flex', flexDirection: 'column', alignItems: corner ? 'flex-end' : 'center', gap: (isQuote ? 6 : 14) * u, opacity: o, maxWidth: maxW}}>
+      <div style={{position: 'relative', display: 'flex', flexDirection: 'column', alignItems: corner ? 'flex-end' : 'center', gap: lineGap, opacity: o, maxWidth: maxW}}>
         {typeof cue.attempt === 'number' ? (
           <AttemptLine
             dates={lines.join(' · ').split('·').map((s) => s.trim()).filter(Boolean)}
@@ -210,9 +246,7 @@ export const KineticQuote: React.FC<{cue: QuoteCue; theme: Theme}> = ({cue, them
         ) : lines.map((l, i) => {
           // text arrives WITH the card (line 0 from 0.05 s), so the card's sound never lands on an empty frame
           const p = safeInterpolate(t, [0.05 + i * gap, 0.5 + i * gap], [0, 1], {...clamp, easing: Easing.inOut(Easing.cubic)});
-          // a sub-line is sentence case under a caps headline ("688 DENARII / three years of pay");
-          // position alone does not decide it: two caps halves of one statement stay equal
-          const sub = !isQuote && !corner && i > 0 && l !== l.toUpperCase();
+          const sub = isSub(l, i);
           return (
             <div
               key={i}

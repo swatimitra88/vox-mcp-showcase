@@ -48,6 +48,22 @@ const LiftAbove: React.FC<{windows: MutedWindow[]; children: React.ReactNode}> =
   return k > 0 ? <AbsoluteFill style={{transform: `translateY(${-need * k}px)`}}>{children}</AbsoluteFill> : <>{children}</>;
 };
 
+/**
+ * Frames [from, from + duration) a timed cue occupies. The end is rounded from the absolute end time
+ * (not from the duration), like the timeline's blocks, so a cue chained to start where another ends
+ * meets it with no gap or overlap frame.
+ */
+const cueFrames = (cue: {atSec: number; durationInSeconds: number}, fps: number): [number, number] => {
+  const from = secToFrames(cue.atSec, fps);
+  return [from, Math.max(1, secToFrames(cue.atSec + cue.durationInSeconds, fps) - from)];
+};
+
+/** A cue's time on screen as a mute window, in the same whole frames as its Sequence. */
+const cueWindow = (cue: {atSec: number; durationInSeconds: number}, fps: number): MutedWindow => {
+  const [from, duration] = cueFrames(cue, fps);
+  return {from: from / fps, to: (from + duration) / fps};
+};
+
 const themeFor = (m: ResolvedManifest, part: Part): Theme => (part.accent ? {...m.theme, accent: part.accent} : m.theme);
 
 /** Per-frame ducking gain from the narration word timings: 1 = full volume, floor = under speech. */
@@ -87,22 +103,34 @@ export const HistoryVideo: React.FC<HistoryVideoProps> = ({resolved}) => {
   const hasShots = m.shots.length > 0;
   // Absolute seconds while a full-frame overlay owns the screen: captions and name labels stand down.
   const fullFrame = useMemo<MutedWindow[]>(
-    () => m.overlays.filter(isFullFrameOverlay).map((c) => ({from: c.atSec, to: c.atSec + c.durationInSeconds})),
-    [m.overlays],
+    () => m.overlays.filter(isFullFrameOverlay).map((c) => cueWindow(c, fps)),
+    [m.overlays, fps],
   );
   // While a map shows its timeline band, the bottom of the frame belongs to the band.
   const bandWindows = useMemo<MutedWindow[]>(
-    () => m.maps.filter((c) => c.timeline).map((c) => ({from: c.atSec, to: c.atSec + c.durationInSeconds})),
-    [m.maps],
+    () => m.maps.filter((c) => c.timeline).map((c) => cueWindow(c, fps)),
+    [m.maps, fps],
   );
   // A portrait card already names the person on screen, and shares the name label's corner.
   const portraitWindows = useMemo<MutedWindow[]>(
-    () => m.overlays.filter((c) => c.type === 'portrait').map((c) => ({from: c.atSec, to: c.atSec + c.durationInSeconds})),
-    [m.overlays],
+    () => m.overlays.filter((c) => c.type === 'portrait').map((c) => cueWindow(c, fps)),
+    [m.overlays, fps],
   );
   const local = (ws: MutedWindow[], blockStart: number): MutedWindow[] =>
     ws.map((w) => ({from: w.from - blockStart / fps, to: w.to - blockStart / fps}));
   const mutedFor = (blockStart: number) => local(fullFrame, blockStart);
+  // Date cues that share the screen with an upper-right stat at some point: in landscape they keep to
+  // the left half, clear of the stat; every other date may use the full width.
+  const datesBesideStat = useMemo(() => {
+    const stats = m.overlays.filter((c) => c.type === 'stat' && c.position === 'upperRight').map((c) => cueFrames(c, fps));
+    const set = new Set<number>();
+    m.overlays.forEach((c, i) => {
+      if (c.type !== 'date') return;
+      const [a, ad] = cueFrames(c, fps);
+      if (stats.some(([b, bd]) => a < b + bd && b < a + ad)) set.add(i);
+    });
+    return set;
+  }, [m.overlays, fps]);
   const overlaysByZ = useMemo(
     () => m.overlays
       .map((cue, i) => ({cue, i}))
@@ -176,18 +204,24 @@ export const HistoryVideo: React.FC<HistoryVideoProps> = ({resolved}) => {
       )}
 
       {/* Maps: above stills and cutaways, below overlays, labels and captions. */}
-      {m.maps.map((cue, i) => (
-        <Sequence key={`map-${i}`} from={secToFrames(cue.atSec, fps)} durationInFrames={Math.max(1, secToFrames(cue.durationInSeconds, fps))} name={`map ${cue.name ?? i}`}>
-          <MapLayer cue={cue} theme={m.theme} />
-        </Sequence>
-      ))}
+      {m.maps.map((cue, i) => {
+        const [from, durationInFrames] = cueFrames(cue, fps);
+        return (
+          <Sequence key={`map-${i}`} from={from} durationInFrames={durationInFrames} name={`map ${cue.name ?? i}`}>
+            <MapLayer cue={cue} theme={m.theme} />
+          </Sequence>
+        );
+      })}
 
       {/* Documentary overlays: full-frame devices at the bottom, the small side devices on top. */}
-      {overlaysByZ.map(({cue, i}) => (
-        <Sequence key={`overlay-${i}`} from={secToFrames(cue.atSec, fps)} durationInFrames={Math.max(1, secToFrames(cue.durationInSeconds, fps))} name={`${cue.type} ${i}`}>
-          <OverlayView cue={cue} theme={m.theme} />
-        </Sequence>
-      ))}
+      {overlaysByZ.map(({cue, i}) => {
+        const [from, durationInFrames] = cueFrames(cue, fps);
+        return (
+          <Sequence key={`overlay-${i}`} from={from} durationInFrames={durationInFrames} name={`${cue.type} ${i}`}>
+            <OverlayView cue={cue} theme={m.theme} besideStat={datesBesideStat.has(i)} />
+          </Sequence>
+        );
+      })}
 
       {blocks.map((block, i) =>
         block.kind === 'segment' && block.segment.nameLabel ? (

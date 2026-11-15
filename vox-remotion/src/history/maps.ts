@@ -167,7 +167,7 @@ export type MapCueBody = {
   basemap?: MapBasemap;
   /** Source credit. Omit = the default Natural Earth credit when the bundled basemap is used, none otherwise; '' hides it. */
   credit?: string;
-  /** Which corner the standalone credit takes (default 'br'); with a timeline band the credit sits in the band */
+  /** Which corner the standalone credit takes (default 'br'); 'tl'/'tr' take their own row above the map title. With a timeline band the credit sits in the band */
   creditCorner?: (typeof CREDIT_CORNERS)[number];
   /** `to` omitted = a static camera */
   camera: {from: MapCamera; to?: MapCamera; ease?: 'inOut' | 'linear'};
@@ -205,6 +205,41 @@ export type MapCueWithBasemap<T extends MapCueBody = MapCue> = T & {basemap: Map
 /** The cue with the bundled relief basemap filled in when it has none. Pure. */
 export const withDefaultBasemap = <T extends MapCueBody>(cue: T): MapCueWithBasemap<T> =>
   (cue.basemap ? cue : {...cue, basemap: DEFAULT_BASEMAP}) as MapCueWithBasemap<T>;
+
+/**
+ * `lon` moved by whole turns (±360°) to the copy nearest `ref`, i.e. within 180° of it. A point exactly
+ * 180° away keeps the side it was written on (lon 180 with ref 0 stays 180, the right edge of a
+ * -180..180 basemap; -180 stays -180), rather than Math.round's tie-break flipping it to ref - 180.
+ */
+export const wrapLonNear = (lon: number, ref: number): number => {
+  const d = lon - ref;
+  let n = Math.round(d / 360);
+  if (d > 0 && d - 360 * n === -180) n -= 1;
+  return lon - 360 * n;
+};
+
+/**
+ * The cue with every longitude it places (camera, route points, pins, callouts, portraits, labels)
+ * moved to the copy nearest `ref` (MapLayer passes the basemap's centre longitude). So a point written
+ * in the usual -180..180 convention lands on a basemap whose bounds cross the antimeridian (say
+ * lon 120..240), and a route across 180° goes the short way. Points within 180° of `ref` are unchanged.
+ * Basemap bounds are not touched. Pure.
+ */
+export const withLongitudesNear = <T extends MapCueBody>(cue: T, ref: number): T => {
+  const w = <P extends {lon: number}>(p: P): P => {
+    const lon = wrapLonNear(p.lon, ref);
+    return lon === p.lon ? p : {...p, lon};
+  };
+  return {
+    ...cue,
+    camera: {...cue.camera, from: w(cue.camera.from), to: cue.camera.to && w(cue.camera.to)},
+    routes: cue.routes?.map((r) => ({...r, points: r.points.map(([lon, lat]): LonLat => [wrapLonNear(lon, ref), lat])})),
+    pins: cue.pins?.map(w),
+    callouts: cue.callouts?.map(w),
+    portraits: cue.portraits?.map(w),
+    labels: cue.labels?.map(w),
+  };
+};
 
 /* ---- zod input schema ---- */
 

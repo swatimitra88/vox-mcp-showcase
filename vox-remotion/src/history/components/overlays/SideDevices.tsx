@@ -5,7 +5,7 @@ import {SERIF_FONT, TITLE_FONT} from '../../fonts';
 import type {DateCue, DocumentCue, PortraitCue, StatCue} from '../../overlays';
 import {safeInterpolate} from '../../timeline';
 import type {Theme} from '../../types';
-import {Dim, LINING, OVERLAY, SHADOW, clamp, displayFont, fitSize, life, longestWord, ramp, useOverlayFrame} from './shared';
+import {Dim, LINING, OVERLAY, SHADOW, clamp, displayFont, fitSize, life, longestWord, ramp, shrinkToFit, useOverlayFrame, wrapLines} from './shared';
 
 type P<C> = {cue: C; theme: Theme};
 
@@ -18,6 +18,10 @@ type P<C> = {cue: C; theme: Theme};
  *  square     everything in the TOP band, in two columns: date then card on the left, stat on the
  *             right, all ending above SQUARE_FLOOR (clear of a two-line centred caption).
  *  portrait   date then stat at the top (full width), the card below a three-line centred caption.
+ * The date panel fits itself to its band (dateBandBottom; landscape: above a two-line centred caption),
+ * so what is laid out below that line can rely on it. Only an upper-right stat is a side device: a
+ * 'center' or 'lowerLeft' stat lands on the caption band, so it counts as full-frame
+ * (isFullFrameOverlay) and the caption and name label stand down under it.
  */
 /** Distance of the date plate from the top edge. */
 const dateEdge = (H: number, portrait: boolean) => H * (portrait ? 0.1 : 0.085);
@@ -30,25 +34,14 @@ const squareGutter = (u: number) => 14 * u;
 const SQUARE_FLOOR = 0.4;
 /** Half the height of a three-line centred caption (60px type at 1.35 at a 1080 short side) plus a gap. */
 const centredCaptionClear = (u: number) => 150 * u;
-/** Lines a string wraps to at `size` px in `width` (greedy by words, ~emPerChar em per character). */
-const wrapLines = (text: string, size: number, emPerChar: number, width: number): number => {
-  const ch = size * emPerChar;
-  let lines = 1;
-  let cur = 0;
-  for (const w of text.split(/\s+/).filter(Boolean)) {
-    const ww = w.length * ch;
-    if (cur === 0) cur = ww;
-    else if (cur + ch + ww <= width) cur += ch + ww;
-    else {
-      lines++;
-      cur = ww;
-    }
-  }
-  return lines;
-};
 
-export const DateBox: React.FC<P<DateCue>> = ({cue, theme}) => {
-  const {t, u, W, H, mx, portrait, square} = useOverlayFrame();
+/**
+ * besideStat: an upper-right stat is on screen during some of this date's time (HistoryVideo works it
+ * out from the cue windows). Only then does a landscape date keep to the left half; otherwise it may
+ * use the full width.
+ */
+export const DateBox: React.FC<P<DateCue> & {besideStat?: boolean}> = ({cue, theme, besideStat = false}) => {
+  const {t, u, W, H, mx, portrait, landscape, square} = useOverlayFrame();
   const accent = cue.accent ?? theme.accent;
   const o = life(t, cue.durationInSeconds, 0.33, 0.35);
   const rise = 1 - ramp(t, 0, 0.33, Easing.linear);
@@ -57,8 +50,31 @@ export const DateBox: React.FC<P<DateCue>> = ({cue, theme}) => {
   // label, a map's timeline band and (portrait) the Shorts UI.
   const stamp = cue.style === 'stamp';
   const edge = dateEdge(H, portrait);
-  // square: the date shares the top band with an upper-right stat, so it keeps to the left column
-  const maxW = square ? W * SQUARE_SPLIT - squareGutter(u) - mx : W - 2 * mx;
+  // square: the date shares the top band with an upper-right stat, so it keeps to the left column;
+  // landscape: while an upper-right stat shares the screen it ends before the right half, where that
+  // stat starts (0.5W - mx); otherwise the whole width is free.
+  const maxW = square
+    ? W * SQUARE_SPLIT - squareGutter(u) - mx
+    : landscape && besideStat
+      ? W * 0.5 - 2 * mx - squareGutter(u)
+      : W - 2 * mx;
+  // Fit the plate to its band: the square card and the portrait stat are laid out below dateBandBottom,
+  // and a landscape plate must end above a two-line centred caption. Estimate the wrapped height, shrink
+  // the type (down to 0.7) until it fits, and as a last resort clamp the note to the lines that fit.
+  const textSize = (stamp ? 30 : 44) * u;
+  const noteSize = (stamp ? 22 : 30) * u;
+  const padV = (stamp ? 13 : 22) * u;
+  const innerW = maxW - (stamp ? 30 : 44) * u - Math.max(2, (stamp ? 3 : 4) * u);
+  const textEm = stamp ? 0.9 : 0.55; // Cinzel caps at 0.16em tracking / the serif at 600
+  const noteEm = 0.5;
+  const textLinesAt = (k: number) => wrapLines(cue.text, textSize * k, textEm, innerW);
+  const noteLinesAt = (k: number) => (cue.note ? wrapLines(cue.note, noteSize * k, noteEm, innerW) : 0);
+  const heightAt = (k: number) =>
+    padV + textLinesAt(k) * textSize * k * 1.2 + (cue.note ? 3 * u + noteLinesAt(k) * noteSize * k * 1.2 : 0);
+  const budget = landscape ? H / 2 - 110 * u - edge : dateBandBottom(H, u, portrait) - edge - 12 * u;
+  const k = shrinkToFit(heightAt, budget, 0.7);
+  const noteRoom = Math.max(1, Math.floor((budget - padV - textLinesAt(k) * textSize * k * 1.2 - 3 * u) / (noteSize * k * 1.2)));
+  const clampNote = cue.note && noteLinesAt(k) > noteRoom;
   return (
     <AbsoluteFill style={{pointerEvents: 'none'}}>
       <div
@@ -75,7 +91,7 @@ export const DateBox: React.FC<P<DateCue>> = ({cue, theme}) => {
           borderLeft: `${Math.max(2, (stamp ? 3 : 4) * u)}px solid ${accent}`,
           fontFamily: stamp ? TITLE_FONT : SERIF_FONT,
           fontWeight: 600,
-          fontSize: (stamp ? 30 : 44) * u,
+          fontSize: textSize * k,
           lineHeight: 1.2,
           letterSpacing: stamp ? '0.16em' : '0.02em',
           color: theme.captionColor,
@@ -84,7 +100,17 @@ export const DateBox: React.FC<P<DateCue>> = ({cue, theme}) => {
       >
         {cue.text}
         {cue.note ? (
-          <div style={{fontFamily: SERIF_FONT, fontStyle: 'italic', fontSize: (stamp ? 22 : 30) * u, letterSpacing: 0, color: OVERLAY.mutedInk, marginTop: 3 * u}}>
+          <div
+            style={{
+              fontFamily: SERIF_FONT,
+              fontStyle: 'italic',
+              fontSize: noteSize * k,
+              letterSpacing: 0,
+              color: OVERLAY.mutedInk,
+              marginTop: 3 * u,
+              ...(clampNote ? {display: '-webkit-box', WebkitBoxOrient: 'vertical', WebkitLineClamp: noteRoom, overflow: 'hidden'} : {}),
+            }}
+          >
             {cue.note}
           </div>
         ) : null}
@@ -94,11 +120,30 @@ export const DateBox: React.FC<P<DateCue>> = ({cue, theme}) => {
 };
 
 /* ---------------------------------------------------------------- StatCounter */
-const fmt = (v: number, f: StatCue['format']): string => {
+/** Decimal places a number is written with (0-3): 12.5 -> 1, 0.25 -> 2, 40 -> 0. */
+const decimalsOf = (n: number): number => {
+  for (let d = 0; d < 3; d++) {
+    const s = n * 10 ** d;
+    if (Math.abs(s - Math.round(s)) < 1e-6) return d;
+  }
+  return 3;
+};
+
+/** Round to `dp` places; a result that rounds to zero is +0, so nothing ever shows '-0'. */
+const roundTo = (v: number, dp: number): number => {
+  const r = Math.round(Math.abs(v) * 10 ** dp) / 10 ** dp;
+  return r === 0 ? 0 : v < 0 ? -r : r;
+};
+
+/** `dp` is the percent precision (the cue's from / to decide it, so 12.5 shows as 12.5%, not 13%). */
+const fmt = (v: number, f: StatCue['format'], dp = 0): string => {
   if (!Number.isFinite(v)) return '—';
-  if (f === 'percent') return `${Math.round(v)}%`;
-  if (f === 'money_b') return `${v < 0 ? '−' : ''}$${Math.abs(v).toFixed(2)}B`;
-  return Math.round(v).toLocaleString('en-US');
+  if (f === 'percent') return `${roundTo(v, dp).toFixed(dp)}%`;
+  if (f === 'money_b') {
+    const r = roundTo(v, 2);
+    return `${r < 0 ? '−' : ''}$${Math.abs(r).toFixed(2)}B`;
+  }
+  return roundTo(v, 0).toLocaleString('en-US');
 };
 
 export const StatCounter: React.FC<P<StatCue>> = ({cue, theme}) => {
@@ -124,7 +169,8 @@ export const StatCounter: React.FC<P<StatCue>> = ({cue, theme}) => {
   // Portrait: the stat takes the full width, so it starts below the band a top-left date panel can occupy.
   const top = landscape ? H * 0.1 : square ? dateEdge(H, false) : dateBandBottom(H, u, portrait);
   // Size from the widest string the counter will show, so the numeral never resizes while counting.
-  const widest = [fmt(cue.from, cue.format), fmt(cue.to, cue.format)].reduce((a, b) => (b.length > a.length ? b : a));
+  const dp = Math.max(decimalsOf(cue.from), decimalsOf(cue.to));
+  const widest = [fmt(cue.from, cue.format, dp), fmt(cue.to, cue.format, dp)].reduce((a, b) => (b.length > a.length ? b : a));
   const fit = fitSize((cue.size ?? 230) * u, widest, maxW, 0.58);
   // Upper-right: the whole block (numeral, label, badge) ends above the centred caption band, so a long
   // label or a badge takes its room from the numeral (never below 72u). Landscape captions are wide and
@@ -159,7 +205,7 @@ export const StatCounter: React.FC<P<StatCue>> = ({cue, theme}) => {
             ...LINING,
           }}
         >
-          {fmt(v, cue.format)}
+          {fmt(v, cue.format, dp)}
         </div>
         {cue.label && (
           <div style={{fontFamily: SERIF_FONT, fontWeight: 600, fontSize: labelSize, lineHeight: 1.2, color: theme.captionColor, textShadow: SHADOW, textAlign}}>
@@ -277,7 +323,7 @@ export const DocumentReceipt: React.FC<P<DocumentCue>> = ({cue}) => {
                 position: 'absolute',
                 left: `${h.x * 100}%`,
                 top: `${h.y * 100}%`,
-                height: `${h.h * 100}%`,
+                height: `${Math.min(h.h, 1 - h.y) * 100}%`,
                 width: `${Math.min(h.w, 1 - h.x) * 100 * p}%`,
                 background: cue.highlightColor ?? OVERLAY.highlighter,
                 mixBlendMode: 'multiply',
@@ -315,7 +361,9 @@ export const PortraitCard: React.FC<P<PortraitCue>> = ({cue, theme}) => {
   const {t, u, W, H, mx, portrait, square} = useOverlayFrame();
   const accent = cue.accent ?? theme.accent;
   const o = life(t, cue.durationInSeconds);
-  const left = (cue.side ?? 'left') === 'left';
+  // Square: the card is sized for the top band's LEFT column (the right column belongs to an upper-right
+  // stat), so it stays there whatever its side; side only places it in landscape and portrait.
+  const left = square || (cue.side ?? 'left') === 'left';
   const gap = 26 * u;
   // Square: the card lives in the top band's left column, between the date band and SQUARE_FLOOR.
   const squareBand = SQUARE_FLOOR * H - dateBandBottom(H, u, false);

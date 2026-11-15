@@ -23,7 +23,8 @@ const wordSchema = z.object({text: z.string(), startSec: sec, endSec: sec});
  * Timing for a map or overlay placed INSIDE a segment (relative to that segment's start):
  * - atText: starts when this phrase is spoken (matched against the segment's words, case/punctuation-insensitive),
  *   shifted by offsetSec (negative = lead in early). Otherwise atSec (default 0).
- * - untilText: ends when this phrase finishes. Otherwise durationInSeconds, otherwise the end of the segment.
+ * - untilText: ends when this phrase finishes (its first occurrence still being spoken at or after the cue's start,
+ *   never before the atText phrase; clamped to the segment's end). Otherwise durationInSeconds, otherwise the end of the segment.
  */
 export const segmentCueTiming = {
   atSec: sec.optional(),

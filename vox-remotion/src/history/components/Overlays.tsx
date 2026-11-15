@@ -9,12 +9,13 @@ import {ThenNow} from './overlays/ThenNow';
 /**
  * Documentary overlay devices. Place each cue in its own <Sequence> (frame 0 = the cue's start),
  * paint them in OVERLAY_Z_ORDER and mute captions under isFullFrameOverlay() cues (see ../overlays.ts).
+ * besideStat (date cues): an upper-right stat overlaps the cue in time, so the date keeps clear of it.
  * Every size derives from the frame, so the same cue lays out in landscape, portrait and square.
  */
-export const OverlayView: React.FC<{cue: OverlayCue; theme: Theme}> = ({cue, theme}) => {
+export const OverlayView: React.FC<{cue: OverlayCue; theme: Theme; besideStat?: boolean}> = ({cue, theme, besideStat}) => {
   switch (cue.type) {
     case 'date':
-      return <DateBox cue={cue} theme={theme} />;
+      return <DateBox cue={cue} theme={theme} besideStat={besideStat} />;
     case 'stat':
       return <StatCounter cue={cue} theme={theme} />;
     case 'document':

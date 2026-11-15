@@ -23,7 +23,8 @@ const imagePath = z
 
 /* ---------------------------------------------------------------- bodies (no timing) */
 
-/** Date caption. 'panel' (default): larger upper-left plate. 'stamp': small, bottom-left (top-left in portrait). */
+/** Date caption. 'panel' (default): larger upper-left plate. 'stamp': small, also top-left. A long date or
+ *  note shrinks (and at worst the note is cut to the lines that fit) so the plate keeps to its band. */
 const dateBody = z.object({
   type: z.literal('date'),
   text: z.string(),
@@ -38,12 +39,13 @@ const statBody = z.object({
   type: z.literal('stat'),
   from: z.number(),
   to: z.number(),
-  /** int: 1,234 · percent: 25% · money_b: $1.23B. Default int. */
+  /** int: 1,234 · percent: 25% (12.5% when from/to carry decimals, up to 3 places) · money_b: $1.23B. Default int. */
   format: z.enum(['int', 'percent', 'money_b']).optional(),
   label: z.string().optional(),
   /** Accent-boxed italic line that rises in once the count has landed. */
   badge: z.string().optional(),
-  /** Default center. */
+  /** Default center. Only upperRight keeps clear of the caption band; center and lowerLeft are
+   *  full-frame (the caption and name label stand down under them). */
   position: z.enum(['center', 'lowerLeft', 'upperRight']).optional(),
   /** 0-1 dark wash over the whole frame. Default 0.6. */
   dim: unit.optional(),
@@ -59,6 +61,7 @@ const documentBody = z.object({
   /** Italic credit under the document. */
   source: z.string().optional(),
   highlights: z
+    // a rect running past the image's right / bottom edge is clipped to it (w to 1 - x, h to 1 - y)
     .array(z.object({x: unit, y: unit, w: unit, h: unit, /** Default 0.6 + i * 0.5 */ delaySec: sec.optional()}))
     .optional(),
   /** [start, end] scale over the cue. Default [1, 1.04]. */
@@ -81,7 +84,8 @@ const portraitBody = z.object({
   name: z.string(),
   dates: z.string().optional(),
   note: z.string().optional(),
-  /** Default left. */
+  /** Default left. Square ignores it: the card keeps to the top band's left column (the right column
+   *  belongs to an upper-right stat). */
   side: z.enum(['left', 'right']).optional(),
   accent: color.optional(),
 });
@@ -105,7 +109,7 @@ const treeNode = z.object({
 });
 const treeEdge = z.object({from: z.string(), to: z.string(), label: z.string().optional(), dashed: z.boolean().optional()});
 
-/** Royal family tree: squares on rows, revealed one by one, joined by straight (same row) or elbow edges. */
+/** Royal family tree: squares on rows, revealed one by one, joined by straight (adjacent, same row) or elbow edges; a same-row edge or marriage line with tiles between its ends routes under the row. */
 const treeBody = z.object({
   type: z.literal('tree'),
   title: z.string().optional(),
@@ -136,7 +140,7 @@ const boardSquare = z.object({
   dotted: z.boolean().optional(),
   /** Bigger, double accent frame, title-font name. */
   emphasis: z.boolean().optional(),
-  /** Reveal time, seconds from the cue's start. Default 0.5 + i * revealEverySec. */
+  /** Reveal time, seconds from the cue's start. Default 0.5 + i * revealEverySec, with the step shrunk so every square is up about 1 s before the cue ends. */
   atSec: sec.optional(),
   /** Grid placement (row into rowsY, col 0-1) ... */
   row: z.number().int().min(0).optional(),
@@ -188,7 +192,8 @@ const thenNowBody = z.object({
   accent: color.optional(),
 });
 
-/** One figure over a held picture: kicker, the number, one line, a source. */
+/** One figure over a held picture: kicker, the number, one line, a source. Long text shrinks (text
+ *  first, then the number) so the block stays inside the frame. */
 const rateBody = z.object({
   type: z.literal('rate'),
   rate: z.string(),
@@ -207,9 +212,10 @@ const quoteBody = z.object({
   attribution: z.string().optional(),
   /** Default 0.72 for quote, 0.58 otherwise, 0 for corner. */
   dim: unit.optional(),
-  /** Default 0.9. */
+  /** Default 0.9. Shortened when needed so every line and the attribution are up ~1 s before the fade. */
   lineEverySec: sec.optional(),
-  /** px at a 1080-px short side. Default per kind: quote 70, title 76, stat 88, name 60, receipt 64, corner 28. */
+  /** px at a 1080-px short side. Default per kind: quote 70, title 76, stat 88, name 60, receipt 64, corner 28.
+   *  Shrinks so the longest word fits the width and the wrapped block (with attribution) fits the height. */
   size: z.number().positive().optional(),
   kind: z.enum(['quote', 'title', 'stat', 'name', 'receipt', 'corner']).optional(),
   /** corner only: mute captions under it as well (other kinds always mute). */
@@ -258,7 +264,9 @@ export type QuoteCue = Extract<OverlayCue, {type: 'quote'}>;
 /**
  * Full-frame devices own the screen, so the caption stands down under them:
  * tree, board, thenNow, rate, document always; quote unless kind === 'corner' (a corner quote
- * mutes only with muteCaptions === true). date, stat and portrait sit beside the caption.
+ * mutes only with muteCaptions === true); stat unless position === 'upperRight' (a center stat sits
+ * on the centred caption line and a lowerLeft one between it and the lowerThird band, so neither can
+ * share the frame with a caption). date, portrait and an upper-right stat sit beside the caption.
  */
 export const isFullFrameOverlay = (cue: OverlayCue | OverlayCueBody): boolean => {
   switch (cue.type) {
@@ -270,6 +278,8 @@ export const isFullFrameOverlay = (cue: OverlayCue | OverlayCueBody): boolean =>
       return true;
     case 'quote':
       return cue.kind !== 'corner' || cue.muteCaptions === true;
+    case 'stat':
+      return cue.position !== 'upperRight';
     default:
       return false;
   }

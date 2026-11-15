@@ -34,6 +34,30 @@ export const fitSize = (base: number, text: string, maxWidth: number, emPerChar:
 
 export const longestWord = (s: string): string => s.split(/\s+/).reduce((a, b) => (b.length > a.length ? b : a), '');
 
+/** Lines a string wraps to at `size` px in `width` (greedy by words, ~emPerChar em per character). */
+export const wrapLines = (text: string, size: number, emPerChar: number, width: number): number => {
+  const ch = size * emPerChar;
+  let lines = 1;
+  let cur = 0;
+  for (const w of text.split(/\s+/).filter(Boolean)) {
+    const ww = w.length * ch;
+    if (cur === 0) cur = ww;
+    else if (cur + ch + ww <= width) cur += ch + ww;
+    else {
+      lines++;
+      cur = ww;
+    }
+  }
+  return lines;
+};
+
+/** Largest k in [floor, 1] (stepping down by 0.05) at which height(k) <= budget; floor when none fits. */
+export const shrinkToFit = (height: (k: number) => number, budget: number, floor: number): number => {
+  let k = 1;
+  while (k > floor && height(k) > budget) k = Math.max(floor, k - 0.05);
+  return k;
+};
+
 /** 0 -> 1 ramp over [a, b] seconds, never throwing on degenerate ranges. */
 export const ramp = (t: number, a: number, b: number, easing: (x: number) => number = ease): number =>
   safeInterpolate(t, [a, b], [0, 1], {...clamp, easing});

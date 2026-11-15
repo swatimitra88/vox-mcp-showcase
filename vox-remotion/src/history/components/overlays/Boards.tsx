@@ -1,4 +1,4 @@
-import React from 'react';
+import React, {useId} from 'react';
 import {AbsoluteFill} from 'remotion';
 import {SERIF_FONT} from '../../fonts';
 import type {BoardCue, TreeCue} from '../../overlays';
@@ -98,6 +98,116 @@ export const FamilyTree: React.FC<P<TreeCue>> = ({cue, theme}) => {
   // where a line leaves a node going down (under its label) or arrives going up (above its square)
   const below = (n: Placed) => n.y + n.s / 2 + n.labelH + gap;
   const above = (n: Placed) => n.y - n.s / 2 - gap;
+  // elbow: out of the upper node under its label, across at the midpoint, into the lower one
+  const elbowPts = (a: Placed, b: Placed): Pt[] => {
+    const aUp = a.y < b.y;
+    const ya = aUp ? below(a) : above(a);
+    const yb = aUp ? above(b) : below(b);
+    const mid = (ya + yb) / 2;
+    return [[a.x, ya], [a.x, mid], [b.x, mid], [b.x, yb]];
+  };
+  // a queen on a lower row hangs from under her king's label
+  const queenDownPts = (k: Placed, q: Placed): Pt[] => {
+    const y1 = below(k) - gap / 2;
+    const y2 = above(q);
+    const ym = (y1 + y2) / 2;
+    return Math.abs(k.x - q.x) < 1 ? [[k.x, y1], [k.x, y2]] : [[k.x, y1], [k.x, ym], [q.x, ym], [q.x, y2]];
+  };
+  // The lines between rows (child buses and their stems), as obstacles a same-row lane and its label keep off.
+  const crossSegs: [Pt, Pt][] = [
+    ...(cue.edges ?? []).flatMap((e) => {
+      const a = byId.get(e.from);
+      const b = byId.get(e.to);
+      return a && b && a.row !== b.row ? [elbowPts(a, b)] : [];
+    }),
+    ...placed.flatMap((q) => {
+      const k = q.queenOf ? byId.get(q.queenOf) : undefined;
+      return k && q.row > k.row ? [queenDownPts(k, q)] : [];
+    }),
+  ].flatMap((pts) => pts.slice(1).map((q, j): [Pt, Pt] => [pts[j], q]));
+  // each tile's square and (estimated) label block; the empty corners beside a square whose label is
+  // wider than it stay usable
+  const tileParts = placed.map((m) => {
+    const big = m.size === 'lg';
+    const textW = Math.max(m.name.length * (big ? 38 * 0.8 : 30 * 0.55) * ts, (m.dates?.length ?? 0) * (big ? 28 : 23) * 0.52 * ts);
+    const half = Math.max(m.s, Math.min(m.labelW, textW)) / 2;
+    const square: Rect = {l: m.x - m.s / 2, t: m.y - m.s / 2, r: m.x + m.s / 2, b: m.y + m.s / 2};
+    const label: Rect = {l: m.x - half, t: m.y + m.s / 2, r: m.x + half, b: m.y + m.s / 2 + m.labelH};
+    return {m, square, label};
+  });
+
+  /** A line between two nodes on one row: straight square to square when nothing stands between them.
+   *  Otherwise a straight line would run behind every tile in between and read as joining them, so it
+   *  steps out beside each end's label, drops below the row's labels and runs under them. */
+  const sameRowGeo = (a: Placed, b: Placed): {pts: Pt[]; laneY?: number; lo?: number; hi?: number} => {
+    const dir = b.x >= a.x ? 1 : -1;
+    const lo = Math.min(a.x, b.x);
+    const hi = Math.max(a.x, b.x);
+    const between = placed.filter((n) => n !== a && n !== b && n.row === a.row && n.x > lo + 1 && n.x < hi - 1);
+    if (!between.length) return {pts: [[a.x + (dir * a.s) / 2, a.y], [b.x - (dir * b.s) / 2, b.y]]};
+    const span = [a, b, ...between];
+    const lowest = Math.max(...span.map(below));
+    const nextTop = Math.min(H - my, ...placed.filter((n) => n.y > a.y + 1).map(above));
+    const nearest = (n: Placed) => between.reduce((m, c) => (Math.abs(c.x - n.x) < Math.abs(m.x - n.x) ? c : m));
+    // beside the end's label block when there is room, never past half-way to the neighbouring tile
+    const off = (n: Placed) => Math.max(n.s / 2 + 12 * ts, Math.min(n.labelW / 2 + 12 * ts, Math.abs(nearest(n).x - n.x) / 2));
+    const xa = a.x + dir * off(a);
+    const xb = b.x - dir * off(b);
+    // Just under the row's labels, and never running along (within ~20px of) a child bus it passes over,
+    // nor level with the top of a child stem it passes over (a stem starting on the lane reads as hanging
+    // from it, as a couple's children do): the stem must show ~8px above the lane, so it plainly crosses it.
+    // The first height, top down, clear of both; else the one that best balances the two.
+    const bottom = Math.max(lowest, nextTop - 10 * ts);
+    const clear = (20 * Math.min(W, H)) / 1080; // ~20px on a 1080p frame, however small the tiles
+    const stub = clear * 0.4;
+    const [l0, l1] = [Math.min(xa, xb), Math.max(xa, xb)];
+    const buses = crossSegs
+      .filter(([p, q]) => Math.abs(p[1] - q[1]) < 0.5 && Math.abs(p[0] - q[0]) >= 0.5 && Math.max(p[0], q[0]) > l0 && Math.min(p[0], q[0]) < l1)
+      .map(([p]) => p[1]);
+    const stemTops = crossSegs
+      .filter(([p, q]) => Math.abs(p[0] - q[0]) < 0.5 && Math.abs(p[1] - q[1]) >= 0.5 && p[0] > l0 && p[0] < l1)
+      .map(([p, q]) => Math.min(p[1], q[1]));
+    const score = (y: number) => Math.min(Infinity, ...buses.map((by) => Math.abs(by - y) / clear), ...stemTops.map((sy) => Math.abs(sy - y) / stub));
+    let best = {y: lowest + 4 * ts, s: -Infinity};
+    for (let y = best.y; y <= bottom; y += 1) {
+      const s = score(y);
+      if (s > best.s) best = {y, s};
+      if (s >= 1) break;
+    }
+    const laneY = Math.min(best.y, bottom);
+    return {pts: [[a.x + (dir * a.s) / 2, a.y], [xa, a.y], [xa, laneY], [xb, laneY], [xb, b.y], [b.x - (dir * b.s) / 2, b.y]], laneY, lo: Math.min(xa, xb), hi: Math.max(xa, xb)};
+  };
+
+  /** Where a routed lane's label goes: just above the lane, else on it (the lane breaks around it), in a
+   *  stretch free of tiles, labels and lines between rows, as near the middle as it can be. */
+  const laneLabelAt = (laneY: number, lo: number, hi: number, text: string, mid: number): {at: Pt; gap?: Rect} => {
+    const w = text.length * 24 * ts * 0.5 + 16 * ts;
+    const obstacles: Rect[] = [
+      ...tileParts.flatMap((p) => [p.square, p.label]),
+      ...crossSegs.map(([p, q]) => ({l: Math.min(p[0], q[0]) - 6 * ts, t: Math.min(p[1], q[1]) - 6 * ts, r: Math.max(p[0], q[0]) + 6 * ts, b: Math.max(p[1], q[1]) + 6 * ts})),
+    ];
+    // on the lane: set a little low, so it keeps some air under the labels just above the lane
+    const inline = laneY + 10 * ts;
+    const place = (at: Pt) => (at[1] === inline ? {at, gap: {l: at[0] - w / 2, t: laneY - 12 * ts, r: at[0] + w / 2, b: laneY + 12 * ts}} : {at});
+    // when no stretch is wide enough, on the lane in the widest one (a line through it beats text on text)
+    let widest: {at: Pt; room: number} = {at: [Math.min(hi - w / 2, Math.max(lo + w / 2, mid)), inline], room: -Infinity};
+    for (const baseline of [laneY - 8 * ts, inline]) {
+      const top = baseline - 18 * ts;
+      const bot = baseline + 5 * ts;
+      const blocked = obstacles.filter((r) => r.b > top && r.t < bot).sort((m, n) => m.l - n.l);
+      const free: [number, number][] = [];
+      let x = lo;
+      for (const r of blocked) {
+        if (Math.min(r.l, hi) > x) free.push([x, Math.min(r.l, hi)]);
+        x = Math.max(x, r.r);
+      }
+      if (x < hi) free.push([x, hi]);
+      const fits = free.filter(([l, r]) => r - l >= w).map(([l, r]): Pt => [Math.min(r - w / 2, Math.max(l + w / 2, mid)), baseline]);
+      if (fits.length) return place(fits.reduce((m, p) => (Math.abs(p[0] - mid) < Math.abs(m[0] - mid) ? p : m)));
+      if (baseline === inline) for (const [l, r] of free) if (r - l > widest.room + 1) widest = {at: [(l + r) / 2, baseline], room: r - l};
+    }
+    return place(widest.at);
+  };
 
   // edge geometry (also used to keep the callout off the lines)
   const edgeGeo = (cue.edges ?? []).flatMap((e, k) => {
@@ -108,18 +218,21 @@ export const FamilyTree: React.FC<P<TreeCue>> = ({cue, theme}) => {
     let lx: number;
     let ly: number;
     let anchor: 'middle' | 'start' = 'middle';
+    let gapRect: Rect | undefined;
     if (a.row === b.row) {
-      const dir = b.x >= a.x ? 1 : -1;
-      pts = [[a.x + (dir * a.s) / 2, a.y], [b.x - (dir * b.s) / 2, b.y]];
+      const g = sameRowGeo(a, b);
+      pts = g.pts;
       lx = (a.x + b.x) / 2;
       ly = a.y - 18 * ts;
+      // routed under the row: the label goes beside its lane, off the labels and the child lines
+      if (g.laneY !== undefined && e.label) {
+        const spot = laneLabelAt(g.laneY, g.lo!, g.hi!, e.label, lx);
+        [lx, ly] = spot.at;
+        gapRect = spot.gap;
+      }
     } else {
-      // elbow: out of the upper node under its label, across at the midpoint, into the lower one
-      const aUp = a.y < b.y;
-      const ya = aUp ? below(a) : above(a);
-      const yb = aUp ? above(b) : below(b);
-      const mid = (ya + yb) / 2;
-      pts = [[a.x, ya], [a.x, mid], [b.x, mid], [b.x, yb]];
+      pts = elbowPts(a, b);
+      const mid = pts[1][1];
       if (Math.abs(a.x - b.x) < 1) {
         lx = a.x + 12 * ts;
         ly = mid;
@@ -129,15 +242,24 @@ export const FamilyTree: React.FC<P<TreeCue>> = ({cue, theme}) => {
         ly = mid - 14 * ts;
       }
     }
-    return [{e, k, pts, lx, ly, anchor, start: Math.max(at(a.i), at(b.i))}];
+    return [{e, k, pts, lx, ly, anchor, gapRect, start: Math.max(at(a.i), at(b.i))}];
   });
 
-  const edges = edgeGeo.map(({e, k, pts, lx, ly, anchor, start}) => {
+  const maskBase = `treeLane${useId().replace(/[^a-zA-Z0-9_-]/g, '')}`;
+  const edges = edgeGeo.map(({e, k, pts, lx, ly, anchor, gapRect, start}) => {
     const p = ramp(t, start, start + 0.4);
     if (p <= 0) return null;
     return (
       <g key={k}>
+        {gapRect && (
+          // the lane breaks around a label set on it
+          <mask id={`${maskBase}-${k}`} maskUnits="userSpaceOnUse" x={0} y={0} width={W} height={H}>
+            <rect x={0} y={0} width={W} height={H} fill="white" />
+            <rect x={gapRect.l} y={gapRect.t} width={gapRect.r - gapRect.l} height={gapRect.b - gapRect.t} fill="black" />
+          </mask>
+        )}
         <path
+          mask={gapRect ? `url(#${maskBase}-${k})` : undefined}
           d={partialPath(pts, p)}
           fill="none"
           stroke={e.dashed ? 'rgba(210,200,180,0.6)' : accent}
@@ -158,15 +280,15 @@ export const FamilyTree: React.FC<P<TreeCue>> = ({cue, theme}) => {
     const k = q.queenOf ? byId.get(q.queenOf) : undefined;
     if (!k) return [];
     let pts: Pt[];
-    if (q.row <= k.row) {
-      // Not below him: a straight marriage line between the squares, never up through his label.
+    if (q.row === k.row) {
+      // Beside him: a marriage line between the squares (under the row if anyone stands between them).
+      pts = sameRowGeo(k, q).pts;
+    } else if (q.row < k.row) {
+      // Above him: a straight line between the squares, never up through his label.
       const dir = q.x >= k.x ? 1 : -1;
       pts = [[k.x + (dir * k.s) / 2, k.y], [q.x - (dir * q.s) / 2, q.y]];
     } else {
-      const y1 = below(k) - gap / 2;
-      const y2 = above(q);
-      const ym = (y1 + y2) / 2;
-      pts = Math.abs(k.x - q.x) < 1 ? [[k.x, y1], [k.x, y2]] : [[k.x, y1], [k.x, ym], [q.x, ym], [q.x, y2]];
+      pts = queenDownPts(k, q);
     }
     return [{q, pts}];
   });
@@ -183,16 +305,6 @@ export const FamilyTree: React.FC<P<TreeCue>> = ({cue, theme}) => {
     const p = ramp(t, at(nodes.length) + 0.3, at(nodes.length) + 0.8);
     // Area obstacles: every tile (square + estimated label block), the title band, the footnote.
     const areas: Rect[] = [];
-    // each tile as its square plus the (estimated) label block under it, so the empty corners beside
-    // a square whose label is wider than it stay usable
-    const tileParts = placed.map((m) => {
-      const big = m.size === 'lg';
-      const textW = Math.max(m.name.length * (big ? 38 * 0.8 : 30 * 0.55) * ts, (m.dates?.length ?? 0) * (big ? 28 : 23) * 0.52 * ts);
-      const half = Math.max(m.s, Math.min(m.labelW, textW)) / 2;
-      const square: Rect = {l: m.x - m.s / 2, t: m.y - m.s / 2, r: m.x + m.s / 2, b: m.y + m.s / 2};
-      const label: Rect = {l: m.x - half, t: m.y + m.s / 2, r: m.x + half, b: m.y + m.s / 2 + m.labelH};
-      return {m, square, label};
-    });
     const tiles: Rect[] = tileParts.flatMap((p) => [p.square, p.label]);
     if (titleBottom > 0) areas.push({l: 0, t: 0, r: W, b: titleBottom + 18 * ts}); // breathing room under the subtitle
     const footTop = footnoteTop(cue.footnote, W, H, u, mx, my);
@@ -475,12 +587,16 @@ export const Board: React.FC<P<BoardCue>> = ({cue, theme}) => {
     }
   }
   const {ts, tiles, rowCentre} = fit;
+  // Like the tree: the default step shrinks so the last scheduled square (0.4s ramp) is up ~1s before
+  // the cue fades out. A square's own atSec is left as given.
+  const lastScheduled = squares.reduce((m, s, i) => (s.atSec === undefined ? i : m), 0);
+  const step = Math.max(0.05, Math.min(cue.revealEverySec ?? 0.35, (cue.durationInSeconds - 0.5 - 0.4 - 1.0) / Math.max(1, lastScheduled)));
   return (
     <AbsoluteFill style={{pointerEvents: 'none', opacity: o}}>
       <Backdrop image={cue.background} />
       <BoardTitle text={cue.title} o={ramp(t, 0, 0.4)} accent={accent} />
       {tiles.map(({s, i, size, labelW, x, row}) => {
-        const at = s.atSec ?? 0.5 + i * (cue.revealEverySec ?? 0.35);
+        const at = s.atSec ?? 0.5 + i * step;
         return (
           <SquareTile
             key={i}
