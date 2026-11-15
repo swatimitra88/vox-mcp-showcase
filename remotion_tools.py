@@ -112,6 +112,30 @@ def _audio_duration_sec(path: Path) -> float | None:
         return None
 
 
+def _history_seconds(manifest: dict, public: Path) -> float:
+    """Video length the History composition will resolve to (mirrors src/history/metadata.ts)."""
+    probed: dict[str, float] = {}
+    opt = lambda d, k, default: default if d.get(k) is None else d[k]
+    pad = opt(manifest, "segmentPadSeconds", 0.35)
+    total = 0.0
+    for p in manifest["parts"]:
+        total += opt(p, "introDurationInSeconds", 3.2)
+        for s in p["segments"]:
+            if s.get("durationInSeconds") is not None:
+                total += s["durationInSeconds"]
+                continue
+            if not s.get("audio"):
+                continue
+            if s["audio"] not in probed:
+                probed[s["audio"]] = _audio_duration_sec(public / s["audio"]) or 0.0
+            start = s.get("audioStartSec") or 0.0
+            end = s.get("audioEndSec") if s.get("audioEndSec") is not None else probed[s["audio"]]
+            total += max(0.1, end - start) + opt(s, "padSeconds", pad)
+    if manifest.get("outro"):
+        total += opt(manifest, "outroDurationInSeconds", 3)
+    return total
+
+
 def _copy_image(src: Path, public: Path, index: int) -> str:
     ext = src.suffix.lower()
     if ext in CONVERT_IMAGE_EXTS:
@@ -711,9 +735,7 @@ def register_remotion_tools(mcp, *, load_config, get_output_dir, get_el_client,
         if problem:
             return problem
 
-        seconds = sum(_audio_duration_sec(job_dir / "public" / s["audio"]) or 0
-                      for p in manifest["parts"] for s in p["segments"])
-        seconds += sum(p.get("introDurationInSeconds", 3.2) for p in project["parts"])
+        seconds = _history_seconds(manifest, job_dir / "public")
         lines = [f"🎬 History render started — job {job_id}", *summary,
                  f"  Charged now: {chars:,} characters" if uncached else "  Charged now: nothing (all narration cached)",
                  f"  Output: {out}"]
