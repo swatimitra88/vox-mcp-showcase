@@ -1,21 +1,9 @@
 import type {ElevenLabsTranscript} from '@remotion/elevenlabs';
 import {elevenLabsTranscriptToCaptions} from '@remotion/elevenlabs';
-import {ALL_FORMATS, Input, UrlSource} from 'mediabunny';
 import type {CalculateMetadataFunction} from 'remotion';
 import {DIMENSIONS, FPS, narratedSchema, TAIL_SEC, type NarratedProps} from '../schema';
 import {resolveAsset} from './assets';
-
-const getAudioDurationSec = async (src: string): Promise<number> => {
-  const input = new Input({
-    formats: ALL_FORMATS,
-    source: new UrlSource(src, {getRetryDelay: () => null}),
-  });
-  try {
-    return await input.computeDuration();
-  } finally {
-    input.dispose();
-  }
-};
+import {getAudioDurationSec} from './audio';
 
 const loadTranscriptCaptions = async (path: string, signal: AbortSignal) => {
   const res = await fetch(resolveAsset(path), {signal});

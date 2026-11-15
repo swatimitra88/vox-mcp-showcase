@@ -1,5 +1,9 @@
 import React from 'react';
 import {Composition} from 'remotion';
+import {historyDemoManifest, historyNeutralManifest} from './history/demo';
+import {HistoryVideo} from './history/HistoryVideo';
+import {calculateHistoryMetadata} from './history/metadata';
+import {historyPropsSchema} from './history/schema';
 import {calculateNarratedMetadata} from './lib/metadata';
 import {Narrated} from './Narrated';
 import {DIMENSIONS, FPS, narratedSchema, type NarratedProps} from './schema';
@@ -33,11 +37,22 @@ const shared = {
   ...DIMENSIONS.landscape,
 };
 
+const historyShared = {
+  component: HistoryVideo,
+  schema: historyPropsSchema,
+  calculateMetadata: calculateHistoryMetadata,
+  fps: FPS,
+  durationInFrames: FPS * 10,
+  ...DIMENSIONS.landscape,
+};
+
 export const RemotionRoot: React.FC = () => {
   return (
     <>
       <Composition id="Narrated" defaultProps={neutralProps} {...shared} />
       <Composition id="NarratedDemo" defaultProps={demoProps} {...shared} />
+      <Composition id="History" defaultProps={{manifest: historyNeutralManifest}} {...historyShared} />
+      <Composition id="HistoryDemo" defaultProps={{manifest: historyDemoManifest}} {...historyShared} />
     </>
   );
 };
