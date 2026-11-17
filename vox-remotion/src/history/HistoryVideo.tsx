@@ -116,6 +116,13 @@ export const HistoryVideo: React.FC<HistoryVideoProps> = ({resolved}) => {
     () => m.overlays.filter((c) => c.type === 'portrait').map((c) => cueWindow(c, fps)),
     [m.overlays, fps],
   );
+  // A verse owns the frame: its card runs the full safe width (and, centred, nearly the full height),
+  // so every other overlay (a date, stat, portrait or quote beside it, a card under it) fades out while
+  // one is up instead of drawing over the scripture or stacking its own dim on the card's.
+  const verseWindows = useMemo<MutedWindow[]>(
+    () => m.overlays.filter((c) => c.type === 'verse').map((c) => cueWindow(c, fps)),
+    [m.overlays, fps],
+  );
   const local = (ws: MutedWindow[], blockStart: number): MutedWindow[] =>
     ws.map((w) => ({from: w.from - blockStart / fps, to: w.to - blockStart / fps}));
   const mutedFor = (blockStart: number) => local(fullFrame, blockStart);
@@ -213,12 +220,18 @@ export const HistoryVideo: React.FC<HistoryVideoProps> = ({resolved}) => {
         );
       })}
 
-      {/* Documentary overlays: full-frame devices at the bottom, the small side devices on top. */}
+      {/* Documentary overlays: full-frame devices at the bottom, the small side devices on top; all stand down under a verse. */}
       {overlaysByZ.map(({cue, i}) => {
         const [from, durationInFrames] = cueFrames(cue, fps);
         return (
           <Sequence key={`overlay-${i}`} from={from} durationInFrames={durationInFrames} name={`${cue.type} ${i}`}>
-            <OverlayView cue={cue} theme={m.theme} besideStat={datesBesideStat.has(i)} />
+            {cue.type !== 'verse' && verseWindows.length ? (
+              <Muted windows={local(verseWindows, from)}>
+                <OverlayView cue={cue} theme={m.theme} besideStat={datesBesideStat.has(i)} />
+              </Muted>
+            ) : (
+              <OverlayView cue={cue} theme={m.theme} besideStat={datesBesideStat.has(i)} />
+            )}
           </Sequence>
         );
       })}

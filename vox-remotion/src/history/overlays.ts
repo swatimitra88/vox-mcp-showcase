@@ -230,7 +230,44 @@ const quoteBody = z.object({
   accent: color.optional(),
 });
 
-const bodies = [dateBody, statBody, documentBody, portraitBody, treeBody, boardBody, thenNowBody, rateBody, quoteBody] as const;
+/**
+ * Scripture on screen: a shloka, doha, chaupai or abhang in Devanagari (largest), optional IAST
+ * transliteration, a translation under a divider and a source credit. Type shrinks, then wraps at
+ * spaces only (never inside a word or conjunct), to fit the safe area in every format.
+ */
+const lettered = (what: string) => z.string().regex(/\p{L}/u, `${what} must contain letters (a blank or punctuation-only line has nothing to draw)`);
+const verseBody = z.object({
+  type: z.literal('verse'),
+  /** The verse in Devanagari, one entry per pada / half-verse. Dandas and a verse number (। ॥ ॥४७॥) stay with the word before them. */
+  lines: z.array(lettered('each verse line')).min(1),
+  /** IAST, ideally one line per Devanagari line (then each sits under its line; otherwise they follow as a block). */
+  transliteration: z.array(lettered('each transliteration line')).optional(),
+  /** The meaning, under the divider; a list is set as separate paragraphs. */
+  translation: z.union([lettered('translation'), z.array(lettered('each translation paragraph')).min(1)]).optional(),
+  /** Credit, e.g. "Bhagavad Gītā 2.47". */
+  source: z.string().optional(),
+  /** Picks the Devanagari face: Tiro Devanagari Sanskrit (default) / Hindi / Marathi. */
+  lang: z.enum(['sa', 'hi', 'mr']).optional(),
+  /** lines (default): line by line · words: word by word · fade: all together. Every step shrinks so the
+   *  whole card (lines, transliteration, translation, source) is up about 1 s before the fade. */
+  reveal: z.enum(['lines', 'words', 'fade']).optional(),
+  /** Seconds between lines. Default 1.4 (lines) / 2.2 (words). */
+  lineEverySec: sec.optional(),
+  /** Segment cues only: light each Devanagari word in the accent colour while the segment's narration
+   *  speaks it (matched in order with the atText tokeniser; words not found never light). */
+  follow: z.boolean().optional(),
+  /** Words (Devanagari or IAST) always drawn in the accent colour, compared like atText. */
+  emphasis: z.array(z.string().min(1)).optional(),
+  /** center (default): dimmed frame, card in the middle · lower: picture stays, verse in a lower band over a scrim. Both own the caption band. */
+  layout: z.enum(['center', 'lower']).optional(),
+  /** 0-1 dark wash over the frame. Default 0.72 (center) / 0 (lower, which has its own scrim). */
+  dim: unit.optional(),
+  /** Code-drawn lotus between two rules as the divider. Default true; false = a plain hairline. */
+  ornament: z.boolean().optional(),
+  accent: color.optional(),
+});
+
+const bodies = [dateBody, statBody, documentBody, portraitBody, treeBody, boardBody, thenNowBody, rateBody, quoteBody, verseBody] as const;
 const timing = {atSec: sec, durationInSeconds: z.number().positive()};
 
 export const overlayCueBodySchema = z.discriminatedUnion('type', [...bodies]);
@@ -244,9 +281,14 @@ export const overlayCueSchema = z.discriminatedUnion('type', [
   thenNowBody.extend(timing),
   rateBody.extend(timing),
   quoteBody.extend(timing),
+  verseBody.extend(timing),
 ]);
 
-export type OverlayCue = z.infer<typeof overlayCueSchema>;
+type ParsedOverlayCue = z.infer<typeof overlayCueSchema>;
+/** A verse cue after manifest resolution: `wordTimes` is filled in from the segment's words for `follow`
+ *  (absolute seconds, [start, end] per word of verseWords(line), null = not found). Never part of the input. */
+export type VerseCue = Extract<ParsedOverlayCue, {type: 'verse'}> & {wordTimes?: ([number, number] | null)[][]};
+export type OverlayCue = Exclude<ParsedOverlayCue, {type: 'verse'}> | VerseCue;
 export type OverlayCueBody = z.infer<typeof overlayCueBodySchema>;
 export type OverlayType = OverlayCue['type'];
 
@@ -266,7 +308,8 @@ export type QuoteCue = Extract<OverlayCue, {type: 'quote'}>;
  * tree, board, thenNow, rate, document always; quote unless kind === 'corner' (a corner quote
  * mutes only with muteCaptions === true); stat unless position === 'upperRight' (a center stat sits
  * on the centred caption line and a lowerLeft one between it and the lowerThird band, so neither can
- * share the frame with a caption). date, portrait and an upper-right stat sit beside the caption.
+ * share the frame with a caption). verse always (both layouts take the caption band). date, portrait and
+ * an upper-right stat sit beside the caption.
  */
 export const isFullFrameOverlay = (cue: OverlayCue | OverlayCueBody): boolean => {
   switch (cue.type) {
@@ -275,6 +318,7 @@ export const isFullFrameOverlay = (cue: OverlayCue | OverlayCueBody): boolean =>
     case 'thenNow':
     case 'rate':
     case 'document':
+    case 'verse':
       return true;
     case 'quote':
       return cue.kind !== 'corner' || cue.muteCaptions === true;
@@ -285,8 +329,9 @@ export const isFullFrameOverlay = (cue: OverlayCue | OverlayCueBody): boolean =>
   }
 };
 
-/** Paint order, bottom to top: full-frame devices first, then quote, stat, portrait, date on top. */
-export const OVERLAY_Z_ORDER: OverlayType[] = ['tree', 'board', 'thenNow', 'rate', 'document', 'quote', 'stat', 'portrait', 'date'];
+/** Paint order, bottom to top: full-frame devices first, then quote, stat, portrait, date on top. A verse
+ *  owns the frame: every other overlay fades out while one is up (HistoryVideo), so none draws over it. */
+export const OVERLAY_Z_ORDER: OverlayType[] = ['tree', 'board', 'thenNow', 'rate', 'document', 'verse', 'quote', 'stat', 'portrait', 'date'];
 
 /**
  * Every asset path a cue references (the Python side mirrors this list exactly):
@@ -295,7 +340,7 @@ export const OVERLAY_Z_ORDER: OverlayType[] = ['tree', 'board', 'thenNow', 'rate
  *   tree      -> [background?, nodes[i].image? ... in node order]
  *   board     -> [background?, squares[i].image? ... in square order]
  *   thenNow   -> [then.image?, now.image?]
- *   date, stat, rate, quote -> []
+ *   date, stat, rate, quote, verse -> []
  * Missing optionals are skipped; duplicates are removed keeping the first occurrence.
  */
 export const overlayAssetPaths = (cue: OverlayCue | OverlayCueBody): string[] => {

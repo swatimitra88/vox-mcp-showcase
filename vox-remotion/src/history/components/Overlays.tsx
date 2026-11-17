@@ -5,6 +5,7 @@ import {Board, FamilyTree} from './overlays/Boards';
 import {DateBox, DocumentReceipt, PortraitCard, StatCounter} from './overlays/SideDevices';
 import {KineticQuote, Rate} from './overlays/TextCards';
 import {ThenNow} from './overlays/ThenNow';
+import {Verse} from './overlays/Verse';
 
 /**
  * Documentary overlay devices. Place each cue in its own <Sequence> (frame 0 = the cue's start),
@@ -32,9 +33,11 @@ export const OverlayView: React.FC<{cue: OverlayCue; theme: Theme; besideStat?: 
       return <Rate cue={cue} theme={theme} />;
     case 'quote':
       return <KineticQuote cue={cue} theme={theme} />;
+    case 'verse':
+      return <Verse cue={cue} theme={theme} />;
     default:
       return null;
   }
 };
 
-export {Board, DateBox, DocumentReceipt, FamilyTree, KineticQuote, PortraitCard, Rate, StatCounter, ThenNow};
+export {Board, DateBox, DocumentReceipt, FamilyTree, KineticQuote, PortraitCard, Rate, StatCounter, ThenNow, Verse};

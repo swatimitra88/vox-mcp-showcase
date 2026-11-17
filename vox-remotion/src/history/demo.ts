@@ -172,3 +172,143 @@ export const historyShowcaseManifest: HistoryManifestInput = {
   ],
   outro: {title: 'To be continued…', subtitle: 'Next: the search for the tomb', button: 'SUBSCRIBE'},
 };
+
+/**
+ * Chant timings for the Gītā 2.47 card, as a reciter might take it (no audio: the segment is silent, its
+ * words exist only so `follow` has something to light). "कर्मफलहेतुर्भूर्मा" is split in two, the way a
+ * transcript can break a long compound, to show a card word matching consecutive spoken words.
+ */
+const gita247Chant: Word[] = [
+  ['कर्मण्येवाधिकारस्ते', 1.3, 2.6],
+  ['मा', 2.7, 2.95],
+  ['फलेषु', 3.0, 3.6],
+  ['कदाचन।', 3.65, 4.4],
+  ['मा', 4.9, 5.15],
+  ['कर्मफलहेतु', 5.2, 6.0],
+  ['र्भूर्मा', 6.0, 6.6],
+  ['ते', 6.65, 6.9],
+  ['सङ्गोऽस्त्वकर्मणि॥', 7.0, 8.2],
+].map(([text, startSec, endSec]) => ({text: text as string, startSec: startSec as number, endSec: endSec as number}));
+
+/**
+ * Verse cards (type 'verse') in each layout and reveal, public-domain scripture only. Silent segments
+ * carry most of them; the last part anchors a verse to the demo narration with atText.
+ */
+export const historyVersesManifest: HistoryManifestInput = {
+  title: 'Verses on screen',
+  format: 'landscape',
+  theme: {accent: '#e0a63a'},
+  transitionSfx: null,
+  parts: [
+    {
+      title: 'Scripture on screen',
+      introStyle: 'chapter',
+      introDurationInSeconds: 2.4,
+      segments: [
+        {
+          durationInSeconds: 11,
+          image: 'demo/img_01.jpg',
+          captionStyle: 'none',
+          words: gita247Chant,
+          overlays: [
+            {
+              type: 'verse',
+              lines: ['कर्मण्येवाधिकारस्ते मा फलेषु कदाचन ।', 'मा कर्मफलहेतुर्भूर्मा ते सङ्गोऽस्त्वकर्मणि ॥४७॥'],
+              transliteration: ['karmaṇy evādhikāras te mā phaleṣu kadācana |', 'mā karmaphalahetur bhūr mā te saṅgo ’stv akarmaṇi || 47 ||'],
+              translation:
+                'Your right is to action alone, never to its fruits. Let the fruit of action not be your motive, nor let yourself cling to inaction.',
+              source: 'Bhagavad Gītā 2.47',
+              reveal: 'lines',
+              follow: true,
+              atSec: 0,
+            },
+          ],
+        },
+        {
+          durationInSeconds: 9,
+          image: 'demo/img_04.jpg',
+          overlays: [
+            {
+              type: 'verse',
+              lang: 'hi',
+              lines: ['श्रीगुरु चरन सरोज रज निज मनु मुकुरु सुधारि ।', 'बरनउँ रघुबर बिमल जसु जो दायकु फल चारि ॥'],
+              transliteration: ['śrīguru carana saroja raja nija manu mukuru sudhāri |', 'baranaũ raghubara bimala jasu jo dāyaku phala cāri ||'],
+              translation:
+                'With the dust of my Guru’s lotus feet I polish the mirror of my mind, and sing the spotless glory of Raghubar, which grants the four fruits of life.',
+              source: 'Śrī Hanumān Cālīsā · opening dohā',
+              reveal: 'words',
+              emphasis: ['श्रीगुरु', 'रघुबर'],
+            },
+          ],
+        },
+        {
+          durationInSeconds: 10,
+          image: 'demo/img_29.jpg',
+          overlays: [
+            {
+              type: 'verse',
+              layout: 'lower',
+              lines: ['ईशा वास्यमिदं सर्वं यत्किञ्च जगत्यां जगत् ।', 'तेन त्यक्तेन भुञ्जीथा मा गृधः कस्यस्विद्धनम् ॥१॥'],
+              transliteration: ['īśā vāsyam idaṃ sarvaṃ yat kiñca jagatyāṃ jagat |', 'tena tyaktena bhuñjīthā mā gṛdhaḥ kasya svid dhanam || 1 ||'],
+              translation:
+                'All this, whatever moves in this moving world, is pervaded by the Lord. Enjoy it through renunciation; do not covet anyone’s wealth.',
+              source: 'Īśa Upaniṣad 1',
+            },
+          ],
+        },
+        {
+          durationInSeconds: 12,
+          image: 'demo/img_01.jpg',
+          overlays: [
+            {
+              // the long case: four 17-syllable padas, each with its IAST, and a two-sentence meaning
+              type: 'verse',
+              lines: [
+                'शान्ताकारं भुजगशयनं पद्मनाभं सुरेशं',
+                'विश्वाधारं गगनसदृशं मेघवर्णं शुभाङ्गम् ।',
+                'लक्ष्मीकान्तं कमलनयनं योगिभिर्ध्यानगम्यं',
+                'वन्दे विष्णुं भवभयहरं सर्वलोकैकनाथम् ॥',
+              ],
+              transliteration: [
+                'śāntākāraṃ bhujagaśayanaṃ padmanābhaṃ sureśaṃ',
+                'viśvādhāraṃ gaganasadṛśaṃ meghavarṇaṃ śubhāṅgam |',
+                'lakṣmīkāntaṃ kamalanayanaṃ yogibhir dhyānagamyaṃ',
+                'vande viṣṇuṃ bhavabhayaharaṃ sarvalokaikanātham ||',
+              ],
+              translation:
+                'I bow to Viṣṇu, serene in form, who rests on the serpent, from whose navel the lotus springs, lord of the gods, support of the universe, vast as the sky, dark as a rain cloud, auspicious in every limb. Beloved of Lakṣmī, lotus-eyed, reached by yogis in meditation, he takes away the fear of worldly existence and is the one lord of all the worlds.',
+              source: 'Viṣṇu dhyāna śloka',
+              lineEverySec: 1.2,
+            },
+          ],
+        },
+      ],
+    },
+    {
+      title: 'On the narration',
+      introStyle: 'minimal',
+      introDurationInSeconds: 1.6,
+      segments: [
+        {
+          ...take(0, 7.96),
+          image: 'demo/img_29.jpg',
+          captionStyle: 'karaoke',
+          overlays: [
+            {
+              type: 'verse',
+              lines: ['वासांसि जीर्णानि यथा विहाय नवानि गृह्णाति नरोऽपराणि ।', 'तथा शरीराणि विहाय जीर्णान्यन्यानि संयाति नवानि देही ॥२२॥'],
+              transliteration: ['vāsāṃsi jīrṇāni yathā vihāya navāni gṛhṇāti naro ’parāṇi |', 'tathā śarīrāṇi vihāya jīrṇāny anyāni saṃyāti navāni dehī || 22 ||'],
+              translation:
+                'As a man casts off worn-out clothes and puts on others that are new, so the embodied self casts off worn-out bodies and enters others that are new.',
+              source: 'Bhagavad Gītā 2.22',
+              reveal: 'fade',
+              ornament: false,
+              atText: 'stood over the body',
+            },
+          ],
+        },
+      ],
+    },
+  ],
+  outro: null,
+};

@@ -5,6 +5,7 @@ import type {MapCue} from './maps';
 import type {OverlayCue} from './overlays';
 import {historyPropsSchema, type HistoryManifestInput, type HistoryProps, type SegmentMapInput, type SegmentOverlayInput} from './schema';
 import {buildTimeline} from './timeline';
+import {followTimes, tokens} from './verse';
 import {
   CAPTION_SETS,
   DEFAULT_THEME,
@@ -29,12 +30,8 @@ const cleanWords = (words: Word[] | undefined): Word[] =>
 
 /* ---- phrase anchoring for segment-relative maps and overlays ---- */
 
-/**
- * Lowercase NFC runs of letters, combining marks and digits. Marks stay inside the token so Indic
- * matras/viramas (and decomposed accents) don't split a word into fragments that match other words.
- * vox-mcp's history_project.phrase_tokens tokenises identically.
- */
-export const tokens = (text: string): string[] => text.normalize('NFC').toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu) ?? [];
+// The phrase tokeniser lives in verse.ts (verse cues match their `follow` words with it too).
+export {tokens};
 
 /** [first word index, last word index] of the phrase's first occurrence at or after word `from`, or null. */
 export const findPhrase = (words: Word[], phrase: string, from = 0): [number, number] | null => {
@@ -238,6 +235,20 @@ export const resolveManifest = async (m: HistoryManifestInput): Promise<Resolved
       });
       cues.overlays.forEach((c, i) => {
         const [atSec, durationInSeconds] = placeCue(c, b.segment.words, b.start, b.duration, fps, `${cues.where}.overlays[${i}]`);
+        // follow: when each of the card's Devanagari words is spoken in this segment (absolute seconds),
+        // matched with the atText tokeniser; the card itself only reads the times.
+        if (c.type === 'verse') {
+          const body = stripTiming(c);
+          const segStartSec = b.start / fps;
+          const timed = body.follow === true && b.segment.words.length > 0;
+          overlays.push({
+            ...body,
+            ...(timed ? {wordTimes: followTimes(body.lines, b.segment.words, segStartSec, atSec - segStartSec, atSec + durationInSeconds - segStartSec)} : {}),
+            atSec,
+            durationInSeconds,
+          });
+          return;
+        }
         overlays.push({...stripTiming(c), atSec, durationInSeconds} as OverlayCue);
       });
     }
