@@ -59,7 +59,7 @@ class ProjectError(ValueError):
 # Asset fields inside cues; mirrors vox-remotion src/history/maps.ts and overlays.ts (overlayAssetPaths).
 # "a.b" walks objects, "a[].b" walks every item of a list.
 MAP_ASSET_PATHS = ("basemap.src", "basemap.detail.src", "portraits[].image")
-OVERLAY_TYPES = ("date", "stat", "document", "portrait", "tree", "board", "thenNow", "rate", "quote")
+OVERLAY_TYPES = ("date", "stat", "document", "portrait", "tree", "board", "thenNow", "rate", "quote", "verse")
 OVERLAY_ASSET_PATHS = {
     "document": ("src",),
     "portrait": ("image",),
@@ -332,6 +332,36 @@ def validate_project(project: dict, base: Path, cached_tts: dict | None = None,
             if cue.get("type") not in OVERLAY_TYPES:
                 err(f"{where}.type", f"must be one of {', '.join(OVERLAY_TYPES)}")
                 return
+            # A verse's follow lights its words as the segment's narration speaks them (matched at render
+            # time, like atText). Elsewhere it has nothing to follow: say so, but it isn't an error.
+            if cue.get("type") == "verse" and cue.get("follow") is True and notes is not None:
+                if seg is None:
+                    notes.append(f"{where}.follow: only works on a verse inside a segment (it lights each word as that "
+                                 "segment's narration speaks it); on a top-level cue it is ignored.")
+                elif seg.get("words") == []:
+                    notes.append(f"{where}.follow: this segment has no narration words to follow (a silent segment, "
+                                 "or audio without a transcript), so no word will light.")
+            if cue.get("type") == "verse":
+                # Same rule as the zod schema: a blank or punctuation-only line has no word to lay out
+                # and would fail the render after narration is paid for.
+                def lettered(v) -> bool:
+                    return isinstance(v, str) and any(unicodedata.category(ch).startswith("L") for ch in v)
+                lines = cue.get("lines")
+                if not isinstance(lines, list) or not lines:
+                    err(f"{where}.lines", "must be a list of Devanagari lines (one per pada)")
+                else:
+                    for li, line in enumerate(lines):
+                        if not lettered(line):
+                            err(f"{where}.lines[{li}]", "must contain letters (a blank or punctuation-only line "
+                                                        "has nothing to draw)")
+                tr = cue.get("transliteration")
+                for li, line in enumerate(tr if isinstance(tr, list) else []):
+                    if not lettered(line):
+                        err(f"{where}.transliteration[{li}]", "must contain letters")
+                meaning = cue.get("translation")
+                for li, para in enumerate(meaning if isinstance(meaning, list) else [] if meaning is None else [meaning]):
+                    if not lettered(para):
+                        err(f"{where}.translation" + (f"[{li}]" if isinstance(meaning, list) else ""), "must contain letters")
         for w, path in cue_assets(kind, cue, where):
             check_file(w, path, WEB_IMAGE_EXTS | CONVERT_IMAGE_EXTS, "image")
         for key in cue:
@@ -720,6 +750,8 @@ def validate_project(project: dict, base: Path, cached_tts: dict | None = None,
                        max(max(js_round((t_sec + slack + outro_sec) * fps), fps), video_frames))
     for where, kind, cue, info in pending:
         check_cue(where, kind, cue, info)
+    if notes is not None:
+        verse_overlap_notes(project, pending, notes)
     for kind, key in (("map", "maps"), ("overlay", "overlays")):
         cues = project.get(key)
         if cues is None:
@@ -730,6 +762,44 @@ def validate_project(project: dict, base: Path, cached_tts: dict | None = None,
         for ci, cue in enumerate(cues):
             check_cue(f"{key}[{ci}]", kind, cue, None)
     return errors
+
+
+def verse_overlap_notes(project: dict, pending: list, notes: list[str]) -> None:
+    """A verse owns the frame (vox-remotion HistoryVideo): every other overlay fades out while one is up.
+    Say so for overlays that may share the screen with a verse: in the same segment, or top-level cues
+    whose atSec windows overlap."""
+    def is_verse(c) -> bool:
+        return isinstance(c, dict) and c.get("type") == "verse"
+
+    by_segment: dict[int, list[tuple[str, dict]]] = {}
+    for where, kind, cue, info in pending:
+        if kind == "overlay" and isinstance(cue, dict) and cue.get("type") in OVERLAY_TYPES:
+            by_segment.setdefault(id(info), []).append((where, cue))
+    for cues in by_segment.values():
+        verses = [w for w, c in cues if is_verse(c)]
+        if verses:
+            for w, c in cues:
+                if not is_verse(c):
+                    notes.append(f"{w}: shares its segment with the verse at {verses[0]}; while the verse is up this "
+                                 f"{c['type']} fades out (a verse owns the frame), so time it before or after the verse "
+                                 "if it must be seen.")
+    top = project.get("overlays")
+    if not isinstance(top, list):
+        return
+
+    def window(c) -> tuple[float, float] | None:
+        a, d = c.get("atSec"), c.get("durationInSeconds")
+        return (a, a + d) if _is_num(a) and _is_num(d) else None
+
+    for vi, v in enumerate(top):
+        vw = window(v) if is_verse(v) else None
+        if vw is None:
+            continue
+        for ci, c in enumerate(top):
+            cw = window(c) if isinstance(c, dict) and not is_verse(c) and c.get("type") in OVERLAY_TYPES else None
+            if cw is not None and cw[0] < vw[1] and vw[0] < cw[1]:
+                notes.append(f"overlays[{ci}]: overlaps the verse at overlays[{vi}]; while the verse is up this "
+                             f"{c['type']} fades out (a verse owns the frame).")
 
 
 # ── narration ───────────────────────────────────────────────────────────────

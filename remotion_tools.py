@@ -665,8 +665,12 @@ def register_remotion_tools(mcp, *, load_config, get_output_dir, get_el_client,
             rate {kicker, rate, line} · tree {title, nodes:[{id, name, dates, image|initials, row, col,
             queenOf}], edges:[{from, to, label, dashed}], callout} · board {title, squares:[{name, note,
             image|initials, blank, emphasis}]} · thenNow {then, now: {image, caption, label, shape coin|ledger,
-            hero, rows}}. Full-screen ones (tree, board, thenNow, rate, document, quote except corner, and stat
-            unless position upperRight) hide the captions.
+            hero, rows}} · verse {lines: Devanagari padas, transliteration: IAST lines, translation, source,
+            lang sa|hi|mr, reveal lines|words|fade, lineEverySec, follow (segment cues: light each word as
+            the narration speaks it), emphasis: [words], layout center|lower, dim, ornament, accent}.
+            Full-screen ones (tree, board, thenNow, rate, document, verse, quote except corner, and stat
+            unless position upperRight) hide the captions. A verse owns the frame: other overlays fade out
+            while it is up.
 
         Args:
             project_path: Path to the project JSON file.
@@ -755,7 +759,7 @@ def register_remotion_tools(mcp, *, load_config, get_output_dir, get_el_client,
         ]
         if dry_run:
             if notes:
-                summary.append("  Not fully checkable yet:")
+                summary.append("  Notes (not errors; some can only be checked once narrated):")
                 summary += [f"    • {n}" for n in notes[:20]]
             return "✅ Dry run: project is valid. Nothing was generated or rendered.\n" + "\n".join(summary)
 
@@ -810,7 +814,7 @@ def register_remotion_tools(mcp, *, load_config, get_output_dir, get_el_client,
                  f"  Charged now: {chars:,} characters" if uncached else "  Charged now: nothing (all narration cached)",
                  f"  Output: {out}"]
         if late_notes:
-            lines.append("  Within a frame of a segment's end (the render may reject these):")
+            lines.append("  Notes (a cue within a frame of a segment's end may still be rejected by the render):")
             lines += [f"    • {n}" for n in late_notes[:20]]
         if seconds:
             lines.append(f"  Video ≈ {_fmt_secs(seconds)} → expect roughly {_fmt_secs(seconds * 2)}–{_fmt_secs(seconds * 3 + 30)} to render.")
