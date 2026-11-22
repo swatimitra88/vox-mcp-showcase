@@ -19,6 +19,8 @@
     "@remotion/google-fonts": "4.0.543",
     "@remotion/layout-utils": "4.0.543",
     "@remotion/media-utils": "4.0.543",
+    "@remotion/paths": "4.0.543",
+    "@remotion/shapes": "4.0.543",
     "@remotion/transitions": "4.0.543",
     "@remotion/zod-types": "4.0.543",
     "mediabunny": "1.64.0",

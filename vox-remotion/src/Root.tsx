@@ -5,6 +5,7 @@ import {HistoryVideo} from './history/HistoryVideo';
 import {calculateHistoryMetadata} from './history/metadata';
 import {historyPropsSchema} from './history/schema';
 import {calculateNarratedMetadata} from './lib/metadata';
+import {MANDALA_FPS, MANDALA_FRAMES, MANDALA_SIZES, MandalaDemo} from './mandala/MandalaDemo';
 import {Narrated} from './Narrated';
 import {DIMENSIONS, FPS, narratedSchema, type NarratedProps} from './schema';
 
@@ -55,6 +56,10 @@ export const RemotionRoot: React.FC = () => {
       <Composition id="HistoryDemo" defaultProps={{manifest: historyDemoManifest}} {...historyShared} />
       <Composition id="HistoryShowcase" defaultProps={{manifest: historyShowcaseManifest}} {...historyShared} />
       <Composition id="HistoryVerses" defaultProps={{manifest: historyVersesManifest}} {...historyShared} />
+      {/* Animated mandala showcase (@remotion/shapes + @remotion/paths), silent, 15 s. */}
+      <Composition id="MandalaDemo" component={MandalaDemo} fps={MANDALA_FPS} durationInFrames={MANDALA_FRAMES} {...MANDALA_SIZES.square} />
+      <Composition id="MandalaDemoPortrait" component={MandalaDemo} fps={MANDALA_FPS} durationInFrames={MANDALA_FRAMES} {...MANDALA_SIZES.portrait} />
+      <Composition id="MandalaDemoLandscape" component={MandalaDemo} fps={MANDALA_FPS} durationInFrames={MANDALA_FRAMES} {...MANDALA_SIZES.landscape} />
     </>
   );
 };
