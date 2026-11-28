@@ -161,7 +161,7 @@ export const HistoryVideo: React.FC<HistoryVideoProps> = ({resolved}) => {
           {block.kind === 'intro' ? (
             <>
               {block.part.introStyle !== 'epic' && !hasShots ? (
-                <Background image={block.bgImage} motion="zoomIn" theme={theme} durationInFrames={block.duration + early} seed={block.part.number * 7} />
+                <Background image={block.bgImage} motion={block.bgMotion} theme={theme} durationInFrames={block.duration + early} seed={block.part.number * 7} />
               ) : null}
               <PartIntro
                 style={block.part.introStyle}

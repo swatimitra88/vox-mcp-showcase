@@ -109,7 +109,10 @@ const Epic: React.FC<IntroProps> = ({number, title, theme, durationInFrames, lab
             paddingLeft: `${tracking}em`,
             opacity: titleIn,
             textAlign: 'center',
-            maxWidth: '86%',
+            // Same as Minimal: a percentage cap would resolve against the numeral-wide column and
+            // wrap a short title while its tracking animates.
+            width: 'max-content',
+            maxWidth: Math.round(width * 0.86),
           }}
         >
           {title}
@@ -180,7 +183,7 @@ const Chapter: React.FC<IntroProps> = ({number, title, theme, durationInFrames, 
 
 const Minimal: React.FC<IntroProps> = ({number, title, theme, durationInFrames, label, showNumber}) => {
   const frame = useCurrentFrame();
-  const {fps} = useVideoConfig();
+  const {fps, width} = useVideoConfig();
   const appear = interpolate(frame, [0, fps * 0.4], [0, 1], clamp);
   const rule = spring({frame: frame - Math.round(fps * 0.15), fps, config: {damping: 20, stiffness: 130}});
   const fadeOut = safeInterpolate(frame, [durationInFrames - fps * 0.35, durationInFrames], [1, 0]);
@@ -218,8 +221,9 @@ const Minimal: React.FC<IntroProps> = ({number, title, theme, durationInFrames, 
             color: theme.captionColor,
             textAlign: 'center',
             // max-content stops the centred column squeezing a short title to the ornament's width.
+            // The cap is in pixels: a percentage would resolve against that same narrow column.
             width: 'max-content',
-            maxWidth: '84%',
+            maxWidth: Math.round(width * 0.84),
           }}
         >
           {title}

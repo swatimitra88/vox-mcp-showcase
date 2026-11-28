@@ -1,5 +1,5 @@
 import {interpolate} from 'remotion';
-import type {Part, ResolvedManifest, Segment, Word} from './types';
+import type {MotionPreset, Part, ResolvedManifest, Segment, Word} from './types';
 
 export const secToFrames = (sec: number, fps: number): number => Math.round(sec * fps);
 
@@ -26,7 +26,7 @@ export const safeInterpolate = (
 };
 
 export type Block =
-  | {kind: 'intro'; part: Part; start: number; duration: number; bgImage: string | null}
+  | {kind: 'intro'; part: Part; start: number; duration: number; bgImage: string | null; bgMotion: MotionPreset}
   | {kind: 'segment'; part: Part; segment: Segment; seed: number; start: number; duration: number};
 
 export type Timeline = {
@@ -60,6 +60,8 @@ export const buildTimeline = (m: ResolvedManifest): Timeline => {
     if (part.introDurationInSeconds > 0) {
       push(part.introDurationInSeconds, (start, duration) => ({
         kind: 'intro', part, start, duration, bgImage: part.segments[0]?.image ?? null,
+        // A still first segment keeps its card still too, so the hand-off from card to segment doesn't jump.
+        bgMotion: part.segments[0]?.motion === 'hold' ? 'hold' : 'zoomIn',
       }));
     }
     partSegmentStart[pi] = secToFrames(tSec, fps);
