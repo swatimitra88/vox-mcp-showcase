@@ -581,7 +581,7 @@ def validate_project(project: dict, base: Path, cached_tts: dict | None = None,
     for k in ("accent", "captionColor"):
         if k in theme and not (isinstance(theme[k], str) and HEX_RE.fullmatch(theme[k])):
             err(f"theme.{k}", "must be a 6-digit hex colour like #d4a24e")
-    for k in ("imageDim", "sepia", "grain"):
+    for k in ("imageDim", "sepia", "grain", "vignette", "tone"):
         check_unit(f"theme.{k}", theme.get(k))
     check_unit("musicVolume", project.get("musicVolume"))
     check_unit("transitionSfxVolume", project.get("transitionSfxVolume"))
