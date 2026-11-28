@@ -9,11 +9,11 @@ const DEFAULT_TRANSITION_SEC = {cut: 0, dissolve: 0.6, fadeBlack: 0.5, fadeWhite
 
 const gradeCss = (shot: ShotCue, theme: Theme) => {
   const g = shot.grade ?? {};
-  const sat = (g.sat ?? 1) * 0.92;
+  const sat = (g.sat ?? 1) * (1 - 0.08 * theme.tone);
   const gain = g.gain ?? 1;
   const warm = g.warm ?? 0;
   const sepia = Math.max(0, theme.sepia + warm * 0.18);
-  return `sepia(${sepia.toFixed(3)}) contrast(1.06) saturate(${sat.toFixed(3)}) brightness(${gain.toFixed(3)})`;
+  return `sepia(${sepia.toFixed(3)}) contrast(${(1 + 0.06 * theme.tone).toFixed(3)}) saturate(${sat.toFixed(3)}) brightness(${gain.toFixed(3)})`;
 };
 
 const ShotImage: React.FC<{shot: ShotCue; theme: Theme; frames: number}> = ({shot, theme, frames}) => {

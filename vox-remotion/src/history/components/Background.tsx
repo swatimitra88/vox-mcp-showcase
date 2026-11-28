@@ -4,6 +4,10 @@ import {resolveAsset} from '../../lib/assets';
 import {safeInterpolate} from '../timeline';
 import type {MotionPreset, Theme} from '../types';
 
+/** The film grade on images: sepia plus a slight contrast lift and desaturation, scaled by theme.tone. */
+export const toneFilter = (theme: Theme, satMul = 1) =>
+  `sepia(${theme.sepia}) contrast(${(1 + 0.06 * theme.tone).toFixed(3)}) saturate(${((1 - 0.08 * theme.tone) * satMul).toFixed(3)})`;
+
 const motionTransform = (preset: MotionPreset, progress: number): {scale: number; x: number; y: number} => {
   switch (preset) {
     case 'zoomIn':
@@ -45,12 +49,14 @@ export const FilmGrade: React.FC<{theme: Theme}> = ({theme}) => {
           }}
         />
       )}
-      <AbsoluteFill
-        style={{
-          background: 'radial-gradient(ellipse at center, rgba(0,0,0,0) 55%, rgba(0,0,0,0.55) 100%)',
-          pointerEvents: 'none',
-        }}
-      />
+      {theme.vignette > 0 && (
+        <AbsoluteFill
+          style={{
+            background: `radial-gradient(ellipse at center, rgba(0,0,0,0) 55%, rgba(0,0,0,${(0.55 * theme.vignette).toFixed(3)}) 100%)`,
+            pointerEvents: 'none',
+          }}
+        />
+      )}
     </>
   );
 };
@@ -90,7 +96,7 @@ export const Background: React.FC<{
             height: '100%',
             objectFit: 'cover',
             transform: `scale(${scale}) translate(${x}%, ${y}%)`,
-            filter: `sepia(${theme.sepia}) contrast(1.06) saturate(0.92)`,
+            filter: toneFilter(theme),
           }}
         />
       ) : (

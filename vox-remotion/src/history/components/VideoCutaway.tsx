@@ -3,6 +3,7 @@ import {AbsoluteFill, OffthreadVideo, Sequence, useVideoConfig} from 'remotion';
 import {resolveAsset} from '../../lib/assets';
 import {secToFrames} from '../timeline';
 import type {Theme, VideoTrack} from '../types';
+import {toneFilter} from './Background';
 
 export const VideoCutaway: React.FC<{track: VideoTrack; theme: Theme}> = ({track, theme}) => {
   const {fps} = useVideoConfig();
@@ -24,7 +25,7 @@ export const VideoCutaway: React.FC<{track: VideoTrack; theme: Theme}> = ({track
                 width: '100%',
                 height: '100%',
                 objectFit: 'cover',
-                filter: `sepia(${theme.sepia}) contrast(1.06) saturate(0.92)`,
+                filter: toneFilter(theme),
               }}
             />
           </Sequence>

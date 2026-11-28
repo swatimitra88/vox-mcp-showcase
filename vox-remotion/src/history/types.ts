@@ -52,6 +52,10 @@ export type Theme = {
   sepia: number;
   /** 0-1 film grain opacity */
   grain: number;
+  /** 0-1 strength of the dark corner vignette (1 = default film look, 0 = none, e.g. for slides) */
+  vignette: number;
+  /** 0-1 strength of the film tone grade, the slight contrast lift and desaturation (0 = image colours untouched) */
+  tone: number;
 };
 
 /** A spoken word, in seconds relative to its segment's start. Text has no leading space; punctuation stays attached. */
@@ -163,4 +167,6 @@ export const DEFAULT_THEME: Theme = {
   imageDim: 0.38,
   sepia: 0.25,
   grain: 0.16,
+  vignette: 1,
+  tone: 1,
 };

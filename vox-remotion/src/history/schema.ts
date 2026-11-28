@@ -122,7 +122,7 @@ export const historyManifestSchema = z.object({
   format: z.enum(['landscape', 'portrait', 'square']).optional(),
   fps: z.number().int().min(1).max(60).optional(),
   theme: z
-    .object({accent: hex.optional(), captionColor: hex.optional(), imageDim: unit.optional(), sepia: unit.optional(), grain: unit.optional()})
+    .object({accent: hex.optional(), captionColor: hex.optional(), imageDim: unit.optional(), sepia: unit.optional(), grain: unit.optional(), vignette: unit.optional(), tone: unit.optional()})
     .optional(),
   /** Named set or list of styles that segments without their own captionStyle rotate through. */
   captionSet: z
