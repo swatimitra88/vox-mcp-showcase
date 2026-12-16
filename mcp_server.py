@@ -237,6 +237,7 @@ MOODS: dict[str, dict] = {
 }
 
 MODELS: dict[str, str] = {
+    "v3":           "eleven_v3",
     "multilingual": "eleven_multilingual_v2",
     "turbo":        "eleven_turbo_v2_5",
     "flash":        "eleven_flash_v2_5",
@@ -447,7 +448,8 @@ def speak(
         mood:             Emotional overlay — happy | excited | sad | angry | scared |
                           whisper | professional | storytelling | meditation |
                           dramatic | sarcastic | friendly | newscast | bedtime | villain
-        model:            multilingual (best) | turbo (fast) | flash (fastest) | monolingual
+        model:            v3 (most expressive, supports audio tags) | multilingual (best quality) |
+                          turbo (fast) | flash (fastest) | monolingual
         stability:        0.0–1.0  fine-tune: consistency of the voice
         similarity_boost: 0.0–1.0  fine-tune: closeness to original voice
         style:            0.0–1.0  fine-tune: style exaggeration
@@ -796,6 +798,8 @@ def speak_script(
 def generate_sound_effect(
     description: str,
     duration_seconds: float = None,
+    loop: bool = False,
+    model: str = None,
     filename: str = None,
     play: bool = None,
 ) -> str:
@@ -810,21 +814,31 @@ def generate_sound_effect(
                             'ocean waves at sunset'
                             'thunderstorm rolling in'
                             'office ambience with keyboard typing'
-        duration_seconds: Length in seconds (1–22). Leave empty for auto.
+        duration_seconds: Length in seconds (0.5–30). Leave empty for auto.
+        loop:             Generate a seamlessly looping sound effect. Only works
+                          with eleven_text_to_sound_v2 model. Default False.
+        model:            Model ID. Leave empty for default. Use
+                          'eleven_text_to_sound_v2' for looping support.
         filename:         Output filename (e.g. 'rain.mp3')
         play:             Auto-play after generating.
 
     Examples:
         generate_sound_effect("gentle rain on leaves")
         generate_sound_effect("busy city street at rush hour", duration_seconds=10)
-        generate_sound_effect("crackling fireplace", duration_seconds=15)
+        generate_sound_effect("crackling fireplace", duration_seconds=30)
+        generate_sound_effect("forest ambience with birds", loop=True)
     """
     cfg = load_config()
     client = get_el_client()
     try:
         kwargs = dict(text=description, output_format="mp3_44100_128")
         if duration_seconds is not None:
-            kwargs["duration_seconds"] = duration_seconds
+            kwargs["duration_seconds"] = max(0.5, min(30.0, duration_seconds))
+        if loop:
+            kwargs["prompt_influence"] = 0.3
+            kwargs["model_id"] = model or "eleven_text_to_sound_v2"
+        elif model:
+            kwargs["model_id"] = model
         audio_gen = client.text_to_sound_effects.convert(**kwargs)
         audio_bytes = b"".join(audio_gen)
     except Exception as e:
@@ -845,6 +859,91 @@ def generate_sound_effect(
         f"Sound effect saved!\n"
         f"File:        {out_path}\n"
         f"Description: {description}\n"
+        f"Loop:        {loop}\n"
+        f"Size:        {len(audio_bytes) / 1024:.1f} KB"
+    )
+
+
+@mcp.tool()
+def generate_music(
+    prompt: str,
+    duration_seconds: int = None,
+    model: str = "music_v2",
+    instrumental: bool = False,
+    filename: str = None,
+    play: bool = None,
+) -> str:
+    """
+    Generate background music from a text description using ElevenLabs Music API.
+
+    Uses ElevenLabs' music_v2 model by default — produces full, high-quality
+    music tracks from a simple prompt. Great for video background music,
+    podcast intros, game soundtracks, or any audio bed.
+
+    Args:
+        prompt:           Describe the music you want, e.g.:
+                            'upbeat cinematic trailer music with epic strings and drums'
+                            'soft ambient piano background, peaceful and meditative'
+                            'lo-fi hip hop beats for studying, mellow and relaxed'
+                            'Indian classical music with sitar, tabla and flute'
+                            'energetic electronic dance music, 140 BPM, driving bassline'
+        duration_seconds: How long the track should be in seconds (3–600).
+                          Leave empty to let the model decide.
+        model:            'music_v2' (default, higher quality) or 'music_v1'.
+        instrumental:     True to guarantee no vocals. Default False (model decides).
+        filename:         Output filename without extension. Auto-generated if omitted.
+        play:             Auto-play after generating. Defaults to config auto_play setting.
+
+    Examples:
+        generate_music("peaceful background music for a meditation app")
+        generate_music("epic orchestral score for a history documentary", duration_seconds=120)
+        generate_music("lo-fi hip hop beats", instrumental=True, filename="lofi_track")
+    """
+    cfg = load_config()
+    client = get_el_client()
+
+    if not prompt or not prompt.strip():
+        return "prompt cannot be empty."
+
+    kwargs: dict = {
+        "prompt": prompt,
+        "model_id": model,
+    }
+    if duration_seconds is not None:
+        duration_ms = max(3000, min(600000, duration_seconds * 1000))
+        kwargs["music_length_ms"] = duration_ms
+    if instrumental:
+        kwargs["force_instrumental"] = True
+
+    try:
+        audio_gen = client.music.compose(**kwargs)
+        audio_bytes = b"".join(audio_gen)
+    except Exception as e:
+        return f"Music generation failed: {e}"
+
+    out_dir = get_output_dir()
+    slug = "".join(
+        c for c in prompt.strip()[:40].replace(" ", "_").lower()
+        if c.isalnum() or c == "_"
+    )
+    safe = filename or f"music_{slug}"
+    if not safe.endswith(".mp3"):
+        safe += ".mp3"
+    out_path = out_dir / safe
+    out_path.write_bytes(audio_bytes)
+
+    should_play = play if play is not None else cfg.get("auto_play", True)
+    if should_play:
+        play_audio(str(out_path))
+
+    dur_info = f"{duration_seconds}s" if duration_seconds else "auto"
+    return (
+        f"Music generated!\n"
+        f"File:        {out_path}\n"
+        f"Prompt:      {prompt}\n"
+        f"Model:       {model}\n"
+        f"Duration:    {dur_info}\n"
+        f"Instrumental:{instrumental}\n"
         f"Size:        {len(audio_bytes) / 1024:.1f} KB"
     )
 
@@ -882,24 +981,24 @@ def speech_to_speech(
     voice_label, voice_id = resolve_voice(voice or cfg.get("default_voice", "Rachel"))
     settings = _resolve_settings(preset, mood, {})
 
-    from elevenlabs import VoiceSettings
+    import json
     client = get_el_client()
     try:
+        vs_json = json.dumps({
+            "stability": settings["stability"],
+            "similarity_boost": settings["similarity_boost"],
+            "style": settings["style"],
+            "use_speaker_boost": settings["use_speaker_boost"],
+        })
         with open(audio_path, "rb") as f:
             audio_gen = client.speech_to_speech.convert(
                 voice_id=voice_id,
                 audio=f,
-                model_id=MODELS["multilingual"],
-                voice_settings=VoiceSettings(
-                    stability=settings["stability"],
-                    similarity_boost=settings["similarity_boost"],
-                    style=settings["style"],
-                    use_speaker_boost=settings["use_speaker_boost"],
-                    speed=settings["speed"],
-                ),
+                model_id="eleven_multilingual_sts_v2",
+                voice_settings=vs_json,
                 output_format="mp3_44100_128",
             )
-        audio_bytes = b"".join(audio_gen)
+            audio_bytes = b"".join(audio_gen)
     except Exception as e:
         return f"Speech-to-speech failed: {e}"
 
@@ -945,7 +1044,7 @@ def transcribe(audio_path: str, language_code: str = None) -> str:
     client = get_el_client()
     try:
         with open(audio_path, "rb") as f:
-            kwargs = dict(audio=f, model_id="scribe_v1")
+            kwargs = dict(file=f, model_id="scribe_v1")
             if language_code:
                 kwargs["language_code"] = language_code
             result = client.speech_to_text.convert(**kwargs)
@@ -981,8 +1080,8 @@ def isolate_voice(
     client = get_el_client()
     try:
         with open(audio_path, "rb") as f:
-            audio_gen = client.audio_isolation.audio_isolation(audio=f)
-        audio_bytes = b"".join(audio_gen)
+            audio_gen = client.audio_isolation.convert(audio=f)
+            audio_bytes = b"".join(audio_gen)
     except Exception as e:
         return f"Voice isolation failed: {e}"
 
@@ -1034,10 +1133,11 @@ def clone_voice(
     try:
         for p in audio_files:
             file_handles.append(open(p, "rb"))
-        voice = client.voices.add(
+        voice = client.voices.ivc.create(
             name=name,
             files=file_handles,
             description=description,
+            labels={},
         )
         voice_id = voice.voice_id
     except Exception as e:
@@ -1144,7 +1244,8 @@ def list_presets() -> str:
 def list_models() -> str:
     """List all available TTS models and when to use each one."""
     info = {
-        "multilingual": "Best quality. 29+ languages. Recommended default.",
+        "v3":           "Most expressive. Supports audio tags (<laugh>, <sigh> etc). Latest.",
+        "multilingual": "Best quality. 29+ languages. Reliable default.",
         "turbo":        "Fast + high quality. Great for real-time use.",
         "flash":        "Fastest (~75ms latency). Good for live demos.",
         "monolingual":  "English only, classic model.",
@@ -1152,7 +1253,10 @@ def list_models() -> str:
     lines = [f"{'Key':<16} {'Model ID':<30} Notes", "-" * 80]
     for key, model_id in MODELS.items():
         lines.append(f"{key:<16} {model_id:<30} {info.get(key, '')}")
-    lines.append("\nUsage:  speak('Hello!', model='turbo')")
+    lines.append("\nUsage:  speak('Hello!', model='v3')")
+    lines.append("\nMusic models (for generate_music):")
+    lines.append(f"  {'music_v2':<30} Newest, higher quality music generation")
+    lines.append(f"  {'music_v1':<30} Original music model")
     return "\n".join(lines)
 
 
@@ -1278,6 +1382,45 @@ def open_output_folder() -> str:
         return f"Opened: {out_dir}"
     except Exception as e:
         return f"Could not open folder automatically: {e}\nPath: {out_dir}"
+
+
+@mcp.tool()
+def stop_audio() -> str:
+    """
+    Stop all currently playing audio (kills afplay on Mac).
+
+    Use this whenever you want to stop a voice, sound effect, or music
+    track that is currently playing in the background.
+
+    Examples:
+        stop_audio()
+    """
+    try:
+        if sys.platform == "darwin":
+            stopped = []
+            r1 = subprocess.run(["pkill", "afplay"], capture_output=True)
+            if r1.returncode == 0:
+                stopped.append("afplay")
+            r2 = subprocess.run(
+                ["osascript", "-e", 'tell application "Music" to stop'],
+                capture_output=True,
+            )
+            if r2.returncode == 0:
+                stopped.append("Music app")
+            r3 = subprocess.run(
+                ["osascript", "-e", 'tell application "QuickTime Player" to stop every document'],
+                capture_output=True,
+            )
+            if r3.returncode == 0:
+                stopped.append("QuickTime")
+            return f"Stopped: {', '.join(stopped)}" if stopped else "No audio was playing."
+        elif sys.platform.startswith("linux"):
+            subprocess.run(["pkill", "-f", "mpg123|aplay|ffplay"], capture_output=True)
+            return "Audio stopped."
+        else:
+            return "stop_audio is not supported on this platform."
+    except Exception as e:
+        return f"Could not stop audio: {e}"
 
 
 # ── 14. Image generation (Stability AI / Google Imagen) ──────────────────────
@@ -1845,6 +1988,192 @@ def generate_videos_batch(
     out += "\n".join(lines)
     out += f"\n\nModel: {model_short}"
     return out
+
+
+@mcp.tool()
+def init_hyperframes(
+    project_dir: str,
+    template: str = None,
+) -> str:
+    """
+    Scaffold a new HyperFrames video composition project.
+
+    HyperFrames renders HTML/JS compositions to MP4. After init,
+    edit the composition files in project_dir, then call render_hyperframes.
+
+    Args:
+        project_dir:  Path where the new project will be created.
+        template:     Optional template name from the HyperFrames registry.
+                        Leave blank to use the default starter template.
+
+    Examples:
+        init_hyperframes("/Users/you/my_video")
+        init_hyperframes("/Users/you/promo", template="scroll-title")
+    """
+    import shutil
+
+    hf_bin = shutil.which("hyperframes")
+    if not hf_bin:
+        return (
+            "hyperframes CLI is not installed.\n"
+            "Install it with: npm install -g hyperframes"
+        )
+
+    project_path = Path(project_dir).expanduser().resolve()
+    project_path.mkdir(parents=True, exist_ok=True)
+
+    cmd = [hf_bin, "init"]
+    if template:
+        cmd += ["--template", template]
+
+    try:
+        result = subprocess.run(
+            cmd,
+            cwd=str(project_path),
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+    except subprocess.TimeoutExpired:
+        return "hyperframes init timed out after 120s."
+    except Exception as e:
+        return f"Failed to run hyperframes init: {e}"
+
+    output = result.stdout.strip() or result.stderr.strip()
+    if result.returncode != 0:
+        return f"hyperframes init failed:\n{output}"
+
+    return (
+        f"HyperFrames project created at:\n  {project_path}\n\n"
+        + (output + "\n\n" if output else "")
+        + "Next steps:\n"
+        "  1. Edit the composition files in that directory\n"
+        "  2. Call preview_hyperframes(project_dir) to see it in the browser\n"
+        "  3. Call render_hyperframes(project_dir) to export to MP4"
+    )
+
+
+@mcp.tool()
+def preview_hyperframes(project_dir: str) -> str:
+    """
+    Launch the HyperFrames studio to preview a composition in the browser.
+
+    Opens a local dev server so you can see real-time changes before rendering.
+    This runs in the background — close the browser tab when done.
+
+    Args:
+        project_dir:  Path to the HyperFrames project directory.
+
+    Examples:
+        preview_hyperframes("/Users/you/my_video")
+    """
+    import shutil
+
+    hf_bin = shutil.which("hyperframes")
+    if not hf_bin:
+        return "hyperframes CLI is not installed. Run: npm install -g hyperframes"
+
+    project_path = Path(project_dir).expanduser().resolve()
+    if not project_path.exists():
+        return f"Directory not found: {project_path}"
+
+    try:
+        subprocess.Popen(
+            [hf_bin, "preview"],
+            cwd=str(project_path),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    except Exception as e:
+        return f"Failed to launch preview: {e}"
+
+    return (
+        f"HyperFrames preview studio launched for:\n  {project_path}\n\n"
+        "A browser window should open at http://localhost:3000 (or similar).\n"
+        "Edit composition files and the preview will hot-reload.\n"
+        "Call render_hyperframes() when ready to export to MP4."
+    )
+
+
+@mcp.tool()
+def render_hyperframes(
+    project_dir: str,
+    composition: str = None,
+    output_path: str = None,
+    format: str = "mp4",
+    open_after: bool = True,
+) -> str:
+    """
+    Render a HyperFrames composition to MP4 (or WebM).
+
+    Run hyperframes init first to create a project, then edit the composition,
+    then call this to export. Rendering uses headless Chrome — takes 1–5 min
+    depending on composition length.
+
+    Args:
+        project_dir:   Path to the HyperFrames project directory.
+        composition:   Composition name to render. Uses project default if omitted.
+        output_path:   Where to save the video. Defaults to project_dir/out/<name>.mp4
+        format:        'mp4' (default) or 'webm'.
+        open_after:    Open the video after rendering. Default True.
+
+    Examples:
+        render_hyperframes("/Users/you/my_video")
+        render_hyperframes("/Users/you/promo", output_path="/Users/you/Downloads/promo.mp4")
+        render_hyperframes("/Users/you/my_video", composition="intro", format="webm")
+    """
+    import shutil
+
+    hf_bin = shutil.which("hyperframes")
+    if not hf_bin:
+        return "hyperframes CLI is not installed. Run: npm install -g hyperframes"
+
+    project_path = Path(project_dir).expanduser().resolve()
+    if not project_path.exists():
+        return f"Directory not found: {project_path}"
+
+    cmd = [hf_bin, "render"]
+    if composition:
+        cmd += ["--composition", composition]
+    if output_path:
+        out = Path(output_path).expanduser().resolve()
+        cmd += ["--output", str(out)]
+    else:
+        out_dir = get_output_dir()
+        out_name = f"hyperframes_{project_path.name}.{format}"
+        out = out_dir / out_name
+        cmd += ["--output", str(out)]
+    if format == "webm":
+        cmd += ["--format", "webm"]
+
+    try:
+        result = subprocess.run(
+            cmd,
+            cwd=str(project_path),
+            capture_output=True,
+            text=True,
+            timeout=600,
+        )
+    except subprocess.TimeoutExpired:
+        return "Render timed out after 10 minutes. Try a shorter composition."
+    except Exception as e:
+        return f"Failed to run render: {e}"
+
+    output = result.stdout.strip() or result.stderr.strip()
+    if result.returncode != 0:
+        return f"Render failed:\n{output}"
+
+    if open_after and out.exists():
+        try:
+            if sys.platform == "darwin":
+                subprocess.Popen(["open", str(out)])
+        except Exception:
+            pass
+
+    return (
+        f"Rendered to:\n  {out}\n\n"
+        + (output + "\n" if output else "")
+    )
 
 
 @mcp.tool()
@@ -2471,27 +2800,21 @@ def status() -> str:
     Returns:
         Current configuration summary.
     """
+    import shutil
     cfg = load_config()
-    api_key   = cfg.get("api_key", "")
-    stab_key  = cfg.get("stability_api_key", "")
-    goog_key  = cfg.get("google_api_key", "")
-    oai_key   = cfg.get("openai_api_key", "")
-    hf_key    = cfg.get("huggingface_api_key", "")
-    key_set   = bool(api_key)  and api_key  != "YOUR_ELEVENLABS_API_KEY"
-    stab_set  = bool(stab_key) and stab_key != "YOUR_STABILITY_API_KEY"
-    goog_set  = bool(goog_key) and goog_key != "YOUR_GOOGLE_API_KEY"
-    oai_set   = bool(oai_key)  and oai_key  != "YOUR_OPENAI_API_KEY"
-    hf_set    = bool(hf_key)   and hf_key   != "YOUR_HUGGINGFACE_API_KEY"
-    voices    = cfg.get("voices", {})
-    out_dir   = Path(cfg.get("output_dir", "~/Downloads/tts_output")).expanduser()
+    api_key  = cfg.get("api_key", "")
+    hf_key   = cfg.get("huggingface_api_key", "")
+    key_set  = bool(api_key) and api_key != "YOUR_ELEVENLABS_API_KEY"
+    hf_set   = bool(hf_key)  and hf_key  != "YOUR_HUGGINGFACE_API_KEY"
+    voices   = cfg.get("voices", {})
+    out_dir  = Path(cfg.get("output_dir", "~/Downloads/tts_output")).expanduser()
+    hf_bin   = shutil.which("hyperframes")
 
     lines = [
         "─── vox-mcp Status ──────────────────────────────────────",
         f"  ElevenLabs key:    {'✅ Set (voice tools ready)' if key_set else '❌ Missing — say: set my ElevenLabs key to sk-...'}",
-        f"  HuggingFace token: {'✅ Set (generate_image_hf ready — FREE)' if hf_set else '❌ Missing — huggingface.co → Settings → Access Tokens'}",
-        f"  Google API key:    {'✅ Set (generate_image_google + vision tools ready)' if goog_set else '❌ Missing — aistudio.google.com'}",
-        f"  Stability AI key:  {'✅ Set (generate_image ready)' if stab_set else '❌ Missing — platform.stability.ai'}",
-        f"  OpenAI key:        {'✅ Set (generate_image_openai ready)' if oai_set else '❌ Missing — platform.openai.com'}",
+        f"  HuggingFace token: {'✅ Set (images + video — FREE)' if hf_set else '❌ Missing — huggingface.co → Settings → Access Tokens'}",
+        f"  HyperFrames CLI:   {'✅ Installed (' + hf_bin + ')' if hf_bin else '❌ Not installed — npm install -g hyperframes'}",
         f"  Default Voice:     {cfg.get('default_voice', 'Rachel')}",
         f"  Default Mood:      {cfg.get('default_mood') or 'None'}",
         f"  Default Preset:    {cfg.get('default_preset', 'balanced')}",
@@ -2503,13 +2826,10 @@ def status() -> str:
     if key_set:
         lines.append("  ✅ Voice ready! Try: speak('Hello world!')")
     if hf_set:
-        lines.append("  ✅ HuggingFace ready! Try: generate_image_hf('a golden retriever')  [FREE]")
-    if goog_set:
-        lines.append("  ✅ Google ready! Try: generate_image_google('a golden retriever')")
-    if stab_set:
-        lines.append("  ✅ Image ready! Try: generate_image('a golden retriever on a sunny beach')")
-    if oai_set:
-        lines.append("  ✅ OpenAI ready! Try: generate_image_openai('a golden retriever on a sunny beach')")
+        lines.append("  ✅ Image ready! Try: generate_image_hf('a golden retriever')  [FREE]")
+        lines.append("  ✅ Batch ready! Try: generate_images_batch([{'prompt': '...', 'filename': '...'}])  [FREE]")
+    if hf_bin:
+        lines.append("  ✅ Video ready! Try: init_hyperframes('/path/to/project')")
     return "\n".join(lines)
 
 

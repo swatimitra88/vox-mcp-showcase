@@ -24,3 +24,7 @@ Thumbs.db
 *.mp3
 *.wav
 *.ogg
+
+# 22 Oct 2026: never commit editor backups of the key file
+config.local.json*
+*.save

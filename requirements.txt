@@ -1,5 +1,5 @@
 mcp>=1.0.0
-elevenlabs>=1.9.0
+elevenlabs>=2.62.0
 google-genai>=1.0.0   # image understanding via Google Gemini vision
-requests>=2.31.0      # image generation via Stability AI
+requests>=2.31.0
 pydub>=0.25.1         # optional — needed only for speak_script() merging
