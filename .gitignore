@@ -28,3 +28,6 @@ Thumbs.db
 # 22 Oct 2026: never commit editor backups of the key file
 config.local.json*
 *.save
+
+# demo samples are meant to be committed
+!demo/*.mp3

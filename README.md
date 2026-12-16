@@ -4,6 +4,8 @@
 
 Ask in plain language and it generates the voice, music and sound effects with ElevenLabs, brings in images, and renders the final MP4 on your computer.
 
+**See it:** [36-second demo video](demo/history-showcase.mp4), with voice and music samples in [`demo/`](demo).
+
 ## What it does
 
 - **Voice:** narration, multi-character dialogue, 15 moods, voice cloning, voice change and noise removal
