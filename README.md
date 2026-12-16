@@ -9,7 +9,7 @@
 | MCP server (top folder) | 42 tools that connect Claude to ElevenLabs, Hugging Face, Google Gemini, ffmpeg, HyperFrames and Remotion |
 | Video engine (`vox-remotion/`) | My Remotion (React, TypeScript) compositions: word-highlighted captions, image motion and crossfades, chapter cards, animated maps, data and document overlays |
 
-Sample work: [`motion-graphics-examples/`](motion-graphics-examples) has two standalone Remotion animations, including a globe with flight paths. They are examples only and are not used by the server. To preview them, run `npm install` and then `npm run dev` in that folder.
+Sample work: [`motion-graphics-examples/`](motion-graphics-examples) has two standalone Remotion animations, including a globe with flight paths. They are examples only and are not used by the server. See [how they were made with Claude and Remotion](motion-graphics-examples/README.md), including the prompt and the commands to run them.
 
 ```
 Claude  →  MCP server  →  ElevenLabs (voice, music, sound)
