@@ -1,0 +1,36 @@
+{
+  "name": "vox-remotion",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Remotion video compositions for the vox suite: TTS narration + images + captions to MP4",
+  "scripts": {
+    "studio": "remotion studio src/index.ts",
+    "render": "remotion render src/index.ts",
+    "render:demo": "remotion render src/index.ts NarratedDemo out/demo.mp4",
+    "still": "remotion still src/index.ts",
+    "typecheck": "tsc",
+    "versions": "remotion versions",
+    "upgrade": "remotion upgrade"
+  },
+  "dependencies": {
+    "@remotion/captions": "4.0.543",
+    "@remotion/cli": "4.0.543",
+    "@remotion/elevenlabs": "4.0.543",
+    "@remotion/google-fonts": "4.0.543",
+    "@remotion/layout-utils": "4.0.543",
+    "@remotion/media-utils": "4.0.543",
+    "@remotion/paths": "4.0.543",
+    "@remotion/shapes": "4.0.543",
+    "@remotion/transitions": "4.0.543",
+    "@remotion/zod-types": "4.0.543",
+    "mediabunny": "1.64.0",
+    "react": "18.3.1",
+    "react-dom": "18.3.1",
+    "remotion": "4.0.543",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/react": "18.3.12",
+    "typescript": "5.6.3"
+  }
+}

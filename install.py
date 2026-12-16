@@ -206,9 +206,10 @@ def maybe_configure_api_key() -> bool:
         print('      You can still set it later — say in Claude: "set my ElevenLabs API key to sk-xxxx"')
         return False
 
-    cfg = load_server_config()
-    cfg["api_key"] = api_key
-    save_server_config(cfg)
+    local_path = SCRIPT_DIR / "config.local.json"  # git-ignored, so the key is never committed
+    local = json.loads(local_path.read_text()) if local_path.exists() else {}
+    local["api_key"] = api_key
+    local_path.write_text(json.dumps(local, indent=2) + "\n")
     print_ok(message)
     return True
 

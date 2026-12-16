@@ -1,6 +1,19 @@
 # 🎙️ vox-mcp
 
-> A creative studio inside Claude: voice, music, images and video, all by asking in plain language.
+> A creative studio inside Claude: voice, music, images and video editing, all by asking in plain language.
+
+## What is in this repo
+
+| Part | What it does |
+|---|---|
+| MCP server (top folder) | 42 tools that connect Claude to ElevenLabs, Hugging Face, Google Gemini, ffmpeg, HyperFrames and Remotion |
+| Video engine (`vox-remotion/`) | My Remotion (React, TypeScript) compositions: word-highlighted captions, image motion and crossfades, chapter cards, animated maps, data and document overlays |
+
+```
+Claude  →  MCP server  →  ElevenLabs (voice, music, sound)
+                       →  Hugging Face, Gemini (images)
+                       →  vox-remotion, ffmpeg (editing and final MP4)
+```
 
 **vox-mcp** is a [Model Context Protocol](https://modelcontextprotocol.io) (MCP) server with **42 tools**. It works with Claude Desktop and Claude Code, so one conversation can go from a script to a narrated, captioned video.
 
@@ -61,7 +74,7 @@ script  →  narration + music + sound effects  →  images  →  captioned MP4
 
 ## Narrated videos
 
-`render_remotion` turns a narration file into a finished video using the companion vox-remotion project: moving image slides, a title card, word-highlighted captions, a waveform and optional music, in landscape, portrait or square.
+`render_remotion` turns a narration file into a finished video using the engine in [`vox-remotion/`](vox-remotion): moving image slides, a title card, word-highlighted captions, a waveform and optional music, in landscape, portrait or square.
 
 `render_history` makes a documentary from a project file, with chapter cards, ten caption styles, an archival look, name labels, an end card and music that ducks under the narration. Run it with `dry_run=True` first to check the project and see how many characters would be billed.
 
@@ -88,26 +101,26 @@ Say hello world
 
 | Requirement | Needed for |
 |---|---|
+| macOS or Linux | Everything (Windows is not supported yet) |
 | Python 3.10+ | Everything |
 | ElevenLabs API key | Speech, music, sound effects, transcription |
 | Hugging Face token | Image and video clip generation |
 | Google AI Studio key | Image understanding |
 | ffmpeg | `create_video` and merging dialogue |
-| Node.js and vox-remotion | Narrated videos |
+| Node.js, then `npm install` in `vox-remotion/` | Narrated videos |
 | `npm install -g hyperframes` | HyperFrames compositions |
 
 Each service has its own limits and pricing, and some generation calls use paid credits.
 
-For narrated videos:
+For narrated videos (needs Node.js):
 
 ```bash
-# run from the folder that contains vox-mcp
-# vox-remotion is a separate private project, available on request
-git clone <vox-remotion-repo-url> vox-remotion
 cd vox-remotion && npm install
 ```
 
-To keep it elsewhere, set `"remotion_dir"` in `config.json`.
+Remotion is free for individuals and small teams; larger companies need a [Remotion licence](https://www.remotion.dev/license).
+
+To keep the video engine in another folder, set `"remotion_dir"` in `config.json`.
 
 ---
 

@@ -1,7 +1,7 @@
 """
 Remotion video rendering for vox-mcp.
 
-Renders run in the vox-remotion project (by default a vox-remotion folder next to this one) as background
+Renders run in the vox-remotion project (by default the vox-remotion folder inside this one) as background
 jobs, because a render takes roughly 2-3x the narration length and would outlive any MCP call.
 
 Tools: render_remotion, render_history, render_remotion_status, cancel_remotion_render.
@@ -22,7 +22,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from pathlib import Path
 
-DEFAULT_REMOTION_DIR = str(Path(__file__).resolve().parent.parent / "vox-remotion")
+DEFAULT_REMOTION_DIR = str(Path(__file__).resolve().parent / "vox-remotion")
 # GUI-launched MCP hosts (Claude Desktop) don't inherit the shell PATH, so look in Homebrew too.
 NODE_CANDIDATES = ["/opt/homebrew/bin/node", "/usr/local/bin/node"]
 CLI_JS = "node_modules/@remotion/cli/remotion-cli.js"
@@ -386,7 +386,7 @@ def register_remotion_tools(mcp, *, load_config, get_output_dir, get_el_client,
         remotion_dir = Path(load_config().get("remotion_dir", DEFAULT_REMOTION_DIR)).expanduser()
         if not (remotion_dir / "package.json").is_file():
             return None, None, (f"vox-remotion project not found at {remotion_dir}.\n"
-                                f"Clone it: git clone <vox-remotion-repo-url> {remotion_dir}\n"
+                                f"Clone it: then run npm install inside {remotion_dir}\n"
                                 "or set \"remotion_dir\" in config.json.")
         if not (remotion_dir / CLI_JS).is_file():
             return None, None, f"Remotion is not installed in {remotion_dir}. Run: cd {remotion_dir} && npm install"
