@@ -143,7 +143,7 @@ export const historyManifestSchema = z.object({
   parts: z.array(partSchema).min(1),
   chapterLabel: z.string().optional(),
   showChapterNumbers: z.boolean().optional(),
-  /** null = no sound at part changes. Default: the bundled ding. */
+  /** null = no sound at part changes. Default: no sound. */
   transitionSfx: assetPath.nullable().optional(),
   transitionSfxVolume: unit.optional(),
   transitionSfxDurationInSeconds: z.number().positive().optional(),

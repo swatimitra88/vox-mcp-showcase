@@ -1547,7 +1547,7 @@ def generate_image_hf(
     """
     Generate one or more images using Hugging Face Inference API — free.
 
-    Uses FLUX.1-schnell by default — one of the best open-source image
+    Uses Stable Diffusion 3 Medium by default — one of the best open-source image
     generation models, fast and high quality. Requires a free Hugging Face
     account and API token (huggingface.co → Settings → Access Tokens).
 
@@ -1561,7 +1561,7 @@ def generate_image_hf(
         count:    Number of images to generate (default 1, max 10).
         width:    Image width in pixels (default 1024). Use 1360 for 16:9.
         height:   Image height in pixels (default 1024). Use 768 for 16:9.
-        model:    Hugging Face model ID. Default: FLUX.1-schnell (fast, free).
+        model:    Hugging Face model ID. Default: stable-diffusion-3-medium.
                   Other options: 'black-forest-labs/FLUX.1-dev' (higher quality,
                   slower), 'stabilityai/stable-diffusion-xl-base-1.0'
         filename: Base output filename. Numbered when count > 1.
@@ -2216,7 +2216,7 @@ def set_huggingface_api_key(api_key: str) -> str:
         f"Hugging Face token saved and verified!\n"
         f"Account: {username}\n"
         "Try: generate_image_hf('a golden retriever on a sunny beach')\n"
-        "Default model: FLUX.1-schnell (fast, high quality, free)"
+        "Default model: stable-diffusion-3-medium"
     )
 
 

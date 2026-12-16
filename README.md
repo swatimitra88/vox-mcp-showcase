@@ -1,33 +1,45 @@
-# 🎙️ vox-mcp
+# vox-mcp
 
-> A creative studio inside Claude: voice, music, images and video editing, all by asking in plain language.
+**An MCP server that lets Claude turn a script into a narrated, captioned video, with its own Remotion video engine.**
+
+Ask in plain language and it generates the voice, music and sound effects with ElevenLabs, brings in images, and renders the final MP4 on your computer.
+
+## What it does
+
+- **Voice:** narration, multi-character dialogue, 15 moods, voice cloning, voice change and noise removal
+- **Music and sound:** original background tracks and sound effects from a description
+- **Video editing by instruction:** word-highlighted captions, image motion and crossfades, chapter cards, animated maps, information overlays, music that lowers under narration
+- **Images:** generation, and description of existing pictures
+- **Formats:** landscape, portrait (Shorts and Reels) or square
+
+```
+Claude  →  MCP server (42 tools)  →  ElevenLabs      voice, music, sound, transcription
+                                  →  Hugging Face    images and short clips
+                                  →  Google Gemini   understanding images
+                                  →  Remotion, ffmpeg, HyperFrames   editing and final MP4
+```
+
+## What was built here, and what it connects
+
+| Built in this repo | Third-party services and libraries |
+|---|---|
+| The MCP server and its 42 tools, text clean-up before speech, background render jobs, narration caching so a line is not paid for twice, the video project format, and the Remotion compositions | ElevenLabs, Hugging Face, Google Gemini, Remotion, ffmpeg, HyperFrames and the MCP SDK |
+
+Built with Claude as coding assistant.
 
 ## What is in this repo
 
-| Part | What it does |
+| Folder | What it holds |
 |---|---|
-| MCP server (top folder) | 42 tools that connect Claude to ElevenLabs, Hugging Face, Google Gemini, ffmpeg, HyperFrames and Remotion |
-| Video engine (`vox-remotion/`) | My Remotion (React, TypeScript) compositions: word-highlighted captions, image motion and crossfades, chapter cards, animated maps, data and document overlays |
-
-Sample work: [`motion-graphics-examples/`](motion-graphics-examples) has two standalone Remotion animations, including a globe with flight paths. They are examples only and are not used by the server. See [how they were made with Claude and Remotion](motion-graphics-examples/README.md), including the prompt and the commands to run them.
-
-```
-Claude  →  MCP server  →  ElevenLabs (voice, music, sound)
-                       →  Hugging Face, Gemini (images)
-                       →  vox-remotion, ffmpeg (editing and final MP4)
-```
-
-**vox-mcp** is a [Model Context Protocol](https://modelcontextprotocol.io) (MCP) server with **42 tools**. It works with Claude Desktop and Claude Code, so one conversation can go from a script to a narrated, captioned video.
+| top folder | The MCP server, in Python |
+| [`vox-remotion/`](vox-remotion) | The video engine: Remotion, React and TypeScript |
+| [`motion-graphics-examples/`](motion-graphics-examples) | Two standalone animations, with [the prompt and steps used to make them](motion-graphics-examples/README.md). Samples only; the server does not use them |
 
 ---
 
 ## Why it exists
 
 Making a narrated video usually means switching between a voice tool, a music library, an image generator, a transcription service and a video editor. vox-mcp puts those steps behind a single conversation.
-
-```
-script  →  narration + music + sound effects  →  images  →  captioned MP4
-```
 
 ## What you can ask
 
@@ -97,6 +109,12 @@ The installer creates a local `.venv`, installs the Python packages and adds vox
 ```
 set my ElevenLabs API key to <your key>
 Say hello world
+```
+
+For Claude Code, register it with:
+
+```bash
+claude mcp add tts -- "$PWD/.venv/bin/python" "$PWD/mcp_server.py"
 ```
 
 ### Requirements
