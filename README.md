@@ -1,8 +1,8 @@
 # vox-mcp
 
-**An MCP server that lets Claude turn a script into a narrated, captioned video, with its own Remotion video engine.**
+**An MCP server that lets Claude turn a script into a narrated, captioned video, with motion graphics and editing by its own Remotion video engine.**
 
-Ask in plain language and it generates the voice, music and sound effects with ElevenLabs, brings in images, and renders the final MP4 on your computer.
+Ask in plain language and it generates the voice, music and sound effects with ElevenLabs, brings in images, and creates the on-screen graphics with Remotion and renders the final MP4 on your computer.
 
 [![Preview of a video rendered by the engine](demo/preview.gif)](demo/history-showcase.mp4)
 
@@ -12,7 +12,8 @@ Ask in plain language and it generates the voice, music and sound effects with E
 
 - **Voice:** narration, multi-character dialogue, 15 moods, voice cloning, voice change and noise removal
 - **Music and sound:** original background tracks and sound effects from a description
-- **Video editing by instruction:** word-highlighted captions, image motion and crossfades, chapter cards, animated maps, information overlays, music that lowers under narration
+- **Motion graphics (Remotion):** animated maps with routes, chapter and title cards, word-highlighted captions, date, statistic, quote and family-tree overlays, voice waveforms
+- **Video editing by instruction:** image motion and crossfades, music that lowers under narration
 - **Images:** generation, and description of existing pictures
 - **Formats:** landscape, portrait (Shorts and Reels) or square
 
@@ -20,8 +21,23 @@ Ask in plain language and it generates the voice, music and sound effects with E
 Claude  →  MCP server (42 tools)  →  ElevenLabs      voice, music, sound, transcription
                                   →  Hugging Face    images and short clips
                                   →  Google Gemini   understanding images
-                                  →  Remotion, ffmpeg, HyperFrames   editing and final MP4
+                                  →  Remotion        motion graphics, editing and final MP4
+                                  →  ffmpeg, HyperFrames   video assembly and compositions
 ```
+
+## Graphics made with Remotion
+
+Everything animated on screen in the preview above is drawn in code with Remotion (React and TypeScript), then rendered to video.
+
+| Graphic | Where the code is |
+|---|---|
+| Animated maps, routes and pins | [`MapLayer.tsx`](vox-remotion/src/history/components/MapLayer.tsx) |
+| Chapter cards | [`PartIntro.tsx`](vox-remotion/src/history/components/PartIntro.tsx) |
+| Animated captions | [`Captions.tsx`](vox-remotion/src/history/components/Captions.tsx) |
+| Date, statistic, quote, family-tree and then/now overlays | [`overlays/`](vox-remotion/src/history/components/overlays) |
+| Flight globe and title card samples | [`motion-graphics-examples/`](motion-graphics-examples) |
+
+---
 
 ## What was built here, and what it connects
 
@@ -77,7 +93,7 @@ Making a narrated video usually means switching between a voice tool, a music li
 | Image understanding | `describe_image`, `ask_image`, `detect_objects` | Google Gemini |
 | Video clips | `generate_video_hf`, `generate_videos_batch` | Hugging Face |
 | Video assembly | `images_from_folder`, `audio_from_folder`, `create_video` | ffmpeg (local) |
-| Narrated video | `render_remotion`, `render_history`, `render_remotion_status`, `cancel_remotion_render` | Remotion (local) |
+| Motion graphics and narrated video | `render_remotion`, `render_history`, `render_remotion_status`, `cancel_remotion_render` | Remotion (local) |
 | Compositions | `init_hyperframes`, `preview_hyperframes`, `render_hyperframes` | HyperFrames (local) |
 | Voices and settings | `list_voices`, `list_moods`, `list_presets`, `list_models`, `set_default_voice`, `set_default_mood`, `add_favorite_voice`, `remove_favorite_voice`, `set_api_key`, `set_huggingface_api_key`, `setup`, `status`, `open_output_folder`, `stop_audio` | — |
 
