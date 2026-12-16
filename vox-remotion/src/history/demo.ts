@@ -95,7 +95,6 @@ export const historyShowcaseManifest: HistoryManifestInput = {
           image: 'demo/img_04.jpg',
           captionStyle: 'cinematic',
           overlays: [
-            {type: 'portrait', image: 'demo/img_29.jpg', name: 'Augustus', dates: '63 BC – AD 14', note: 'First Roman emperor', side: 'left', atText: 'He laid'},
             {type: 'stat', from: 0, to: 293, label: 'years in the tomb', position: 'upperRight', dim: 0, atText: 'golden crown', durationInSeconds: 2.2},
           ],
         },
@@ -119,7 +118,7 @@ export const historyShowcaseManifest: HistoryManifestInput = {
               background: 'demo/img_04.jpg',
               nodes: [
                 {id: 'caesar', name: 'Julius Caesar', dates: '100–44 BC', initials: 'JC', row: 0, col: 0.5},
-                {id: 'augustus', name: 'Augustus', dates: '27 BC – AD 14', image: 'demo/img_29.jpg', row: 1, col: 0.3, size: 'lg', highlight: true},
+                {id: 'augustus', name: 'Augustus', dates: '27 BC – AD 14', initials: 'A', row: 1, col: 0.3, size: 'lg', highlight: true},
                 {id: 'livia', name: 'Livia', dates: '58 BC – AD 29', initials: 'L', row: 1, col: 0.72, size: 'sm', queenOf: 'augustus'},
                 {id: 'tiberius', name: 'Tiberius', dates: 'AD 14–37', initials: 'T', row: 2, col: 0.15},
                 {id: 'caligula', name: 'Caligula', dates: 'AD 37–41', initials: 'C', row: 2, col: 0.5},
@@ -142,7 +141,7 @@ export const historyShowcaseManifest: HistoryManifestInput = {
           overlays: [
             {
               type: 'thenNow',
-              then: {image: 'demo/img_29.jpg', shape: 'coin', caption: 'A king buried in gold', label: '323 BC'},
+              then: {image: 'demo/img_29.jpg', shape: 'coin', caption: 'Egypt, where he was buried', label: '323 BC'},
               now: {shape: 'ledger', caption: 'The tomb is still lost', label: 'TODAY', rows: [
                 {label: 'Searches', value: '140+'},
                 {label: 'Sites dug', value: '40'},
@@ -159,7 +158,7 @@ export const historyShowcaseManifest: HistoryManifestInput = {
               type: 'board',
               title: 'Who saw the body?',
               squares: [
-                {name: 'Augustus', note: '30 BC', image: 'demo/img_29.jpg', emphasis: true},
+                {name: 'Augustus', note: '30 BC', initials: 'A', emphasis: true},
                 {name: 'Caligula', note: 'took the breastplate', initials: 'C'},
                 {name: 'Septimius Severus', note: 'sealed the tomb', blank: true},
                 {name: 'Unknown', note: 'after AD 200', dotted: true, blank: true},
@@ -170,7 +169,7 @@ export const historyShowcaseManifest: HistoryManifestInput = {
       ],
     },
   ],
-  outro: {title: 'To be continued…', subtitle: 'Next: the search for the tomb', button: 'SUBSCRIBE'},
+  outro: {title: 'To be continued…', subtitle: 'Next: the search for the tomb', button: ''},
 };
 
 /**

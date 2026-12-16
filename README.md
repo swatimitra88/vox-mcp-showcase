@@ -6,7 +6,11 @@ Ask in plain language and it generates the voice, music and sound effects with E
 
 [![Preview of a video rendered by the engine](demo/preview.gif)](demo/history-showcase.mp4)
 
-**See it:** [36-second demo video](demo/history-showcase.mp4), with voice and music samples in [`demo/`](demo).
+**See it:** [English demo, 38 seconds](demo/history-showcase.mp4) · [Hindi demo, 26 seconds](demo/hindi-demo.mp4), with voice and music samples in [`demo/`](demo).
+
+## Why it exists
+
+Making a narrated video usually means switching between a voice tool, a music library, an image generator, a transcription service and a video editor. vox-mcp puts those steps behind a single conversation.
 
 ## What it does
 
@@ -56,10 +60,6 @@ Built with Claude as coding assistant.
 | [`motion-graphics-examples/`](motion-graphics-examples) | Two standalone animations, with [the prompt and steps used to make them](motion-graphics-examples/README.md). Samples only; the server does not use them |
 
 ---
-
-## Why it exists
-
-Making a narrated video usually means switching between a voice tool, a music library, an image generator, a transcription service and a video editor. vox-mcp puts those steps behind a single conversation.
 
 ## What you can ask
 
@@ -151,12 +151,6 @@ claude mcp add tts -- "$PWD/.venv/bin/python" "$PWD/mcp_server.py"
 | `npm install -g hyperframes` | HyperFrames compositions |
 
 Each service has its own limits and pricing, and some generation calls use paid credits.
-
-For narrated videos (needs Node.js):
-
-```bash
-cd vox-remotion && npm install
-```
 
 Remotion is free for individuals and small teams; larger companies need a [Remotion licence](https://www.remotion.dev/license).
 
