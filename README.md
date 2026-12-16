@@ -61,7 +61,7 @@ script  →  narration + music + sound effects  →  images  →  captioned MP4
 
 ## Narrated videos
 
-`render_remotion` turns a narration file into a finished video using the companion [vox-remotion](vox-remotion) project: moving image slides, a title card, word-highlighted captions, a waveform and optional music, in landscape, portrait or square.
+`render_remotion` turns a narration file into a finished video using the companion vox-remotion project: moving image slides, a title card, word-highlighted captions, a waveform and optional music, in landscape, portrait or square.
 
 `render_history` makes a documentary from a project file, with chapter cards, ten caption styles, an archival look, name labels, an end card and music that ducks under the narration. Run it with `dry_run=True` first to check the project and see how many characters would be billed.
 
@@ -72,7 +72,7 @@ Renders run in the background. Check progress with `render_remotion_status`.
 ## Quick start
 
 ```bash
-git clone https://github.com/swatimitra88/vox-mcp-showcase.git
+git clone <repo-url> vox-mcp
 cd vox-mcp
 python3 install.py
 ```
@@ -101,6 +101,7 @@ Each service has its own limits and pricing, and some generation calls use paid 
 For narrated videos:
 
 ```bash
+# run from the folder that contains vox-mcp
 git clone <vox-remotion-repo-url> vox-remotion
 cd vox-remotion && npm install
 ```

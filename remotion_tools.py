@@ -1,7 +1,7 @@
 """
 Remotion video rendering for vox-mcp.
 
-Renders run in the vox-remotion project (vox-remotion) as background
+Renders run in the vox-remotion project (by default a vox-remotion folder next to this one) as background
 jobs, because a render takes roughly 2-3x the narration length and would outlive any MCP call.
 
 Tools: render_remotion, render_history, render_remotion_status, cancel_remotion_render.
@@ -22,7 +22,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from pathlib import Path
 
-DEFAULT_REMOTION_DIR = "vox-remotion"
+DEFAULT_REMOTION_DIR = str(Path(__file__).resolve().parent.parent / "vox-remotion")
 # GUI-launched MCP hosts (Claude Desktop) don't inherit the shell PATH, so look in Homebrew too.
 NODE_CANDIDATES = ["/opt/homebrew/bin/node", "/usr/local/bin/node"]
 CLI_JS = "node_modules/@remotion/cli/remotion-cli.js"
@@ -602,7 +602,7 @@ def register_remotion_tools(mcp, *, load_config, get_output_dir, get_el_client,
         open_after: bool = True,
     ) -> str:
         """
-        Render a history-documentary video (History style) from a project file, as a BACKGROUND job.
+        Render a history-documentary video from a project file, as a BACKGROUND job.
 
         Text segments are narrated with ElevenLabs TTS *with timestamps* (word-perfect captions, no STT)
         and COST ElevenLabs credits per character; narration is cached, so re-rendering or tweaking
