@@ -72,7 +72,7 @@ Renders run in the background. Check progress with `render_remotion_status`.
 ## Quick start
 
 ```bash
-git clone <repo-url> vox-mcp
+git clone https://github.com/swatimitra88/vox-mcp-showcase.git vox-mcp
 cd vox-mcp
 python3 install.py
 ```
@@ -102,6 +102,7 @@ For narrated videos:
 
 ```bash
 # run from the folder that contains vox-mcp
+# vox-remotion is a separate private project, available on request
 git clone <vox-remotion-repo-url> vox-remotion
 cd vox-remotion && npm install
 ```
@@ -124,6 +125,5 @@ To keep it elsewhere, set `"remotion_dir"` in `config.json`.
 ```
 
 ---
-
 
 <p align="center">Built with ElevenLabs, Hugging Face, Google Gemini, Remotion and MCP</p>
